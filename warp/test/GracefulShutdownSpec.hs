@@ -12,6 +12,7 @@ import Control.Exception (bracket)
 import Control.Monad (void)
 import qualified Data.ByteString as S
 import Data.IORef
+import Data.Maybe (isJust)
 import Network.HTTP.Client
 import Network.HTTP.Types (ok200, status200)
 import Network.Socket
@@ -48,30 +49,17 @@ spec = describe "graceful shutdown" $ do
             close client
 
     it "kills what it is still serving once the grace has passed" $ do
-        servingNow <- newEmptyMVar
-        stopSlot <- newEmptyMVar
         killed <- newEmptyMVar
-        let settings =
-                setInstallShutdownHandler (putMVar stopSlot) $
-                    setGracefulShutdownTimeout (Just 1) $
-                        setOnException (\_ _ -> pure ()) defaultSettings
-            app _ respond =
-                ( do
-                    putMVar servingNow ()
-                    threadDelay 10_000_000
-                    respond $ responseLBS status200 [] ""
-                )
-                    `E.catch` \e -> putMVar killed e >> E.throwIO e
-        bracket openFreePort (close . snd) $ \(testPort, sock) ->
-            withAsync (runSettingsSocket settings sock app) $ \server -> do
-                stopAccepting <- takeMVar stopSlot
-                client <- openConnection testPort
-                sendAll client "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
-                timeout 2_000_000 (takeMVar servingNow) `shouldReturn` Just ()
-                stopAccepting
-                timeout 5_000_000 (wait server) `shouldReturn` Just ()
-                timeout 1_000_000 (byManager <$> takeMVar killed) `shouldReturn` Just True
-                close client
+        stopWhileServing (setOnException (\_ _ -> pure ())) (putMVar killed)
+        timeout 1_000_000 (byManager <$> takeMVar killed) `shouldReturn` Just True
+
+    -- Reported once, as the connection's end rather than the request's,
+    -- and not taken for a request which failed and was closed.
+    it "does not report its kill as the request's exception" $ do
+        reported <- newIORef []
+        let record mreq e = atomicModifyIORef' reported $ \es -> ((isJust mreq, byManager e) : es, ())
+        stopWhileServing (setOnException record) (\_ -> pure ())
+        readIORef reported `shouldReturn` [(False, True)]
 
     it "waits for a connection accepted just before it stopped accepting" $ do
         -- The window is between accepting a connection and the thread
@@ -242,6 +230,33 @@ spec = describe "graceful shutdown" $ do
                         -- wait for all clients and propagate any exceptions
                         wait clients
   where
+    -- Serves one request, which the application holds for ten seconds,
+    -- and stops the server, with a grace of one second, while the request
+    -- is being served.  The application is told what it is killed with.
+    stopWhileServing :: (Settings -> Settings) -> (E.SomeException -> IO ()) -> IO ()
+    stopWhileServing modify onKilled = do
+        servingNow <- newEmptyMVar
+        stopSlot <- newEmptyMVar
+        let settings =
+                modify $
+                    setInstallShutdownHandler (putMVar stopSlot) $
+                        setGracefulShutdownTimeout (Just 1) defaultSettings
+            app _ respond =
+                ( do
+                    putMVar servingNow ()
+                    threadDelay 10_000_000
+                    respond $ responseLBS status200 [] ""
+                )
+                    `E.catch` \e -> onKilled e >> E.throwIO e
+        bracket openFreePort (close . snd) $ \(testPort, sock) ->
+            withAsync (runSettingsSocket settings sock app) $ \server -> do
+                stopAccepting <- takeMVar stopSlot
+                client <- openConnection testPort
+                sendAll client "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                timeout 2_000_000 (takeMVar servingNow) `shouldReturn` Just ()
+                stopAccepting
+                timeout 5_000_000 (wait server) `shouldReturn` Just ()
+                close client
     openConnection testPort = do
         client <- socket AF_INET Stream defaultProtocol
         connect client $
