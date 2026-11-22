@@ -70,7 +70,7 @@ import Network.Wai.Handler.Warp.HTTP1 (http1)
 import Network.Wai.Handler.Warp.HTTP2 (http2)
 import Network.Wai.Handler.Warp.HTTP2.Types (isHTTP2)
 import Network.Wai.Handler.Warp.Imports hiding (readInt)
-import Network.Wai.Handler.Warp.SendFile (sendFile)
+import Network.Wai.Handler.Warp.SendFile (sendFileWith)
 import Network.Wai.Handler.Warp.Settings
 import Network.Wai.Handler.Warp.ShuttingDown (writeShuttingDown)
 import Network.Wai.Handler.Warp.Types
@@ -90,7 +90,7 @@ socketConnection set cc s = (`E.onException` close s) $ do
     mysa <- getSocketName s
     return
         Connection
-            { connSendMany = Sock.sendMany s
+            { connSendMany = sendmany
             , connSendAll = sendall
             , connSendFile = sendfile writeBufferRef
 #if MIN_VERSION_network(3,1,1)
@@ -117,28 +117,24 @@ socketConnection set cc s = (`E.onException` close s) $ do
             }
   where
     receive' bufferPool ss =
-        E.handle handler $ makeWatchedRecv s bufferPool ss cc
+        E.handle handler (makeWatchedRecv s bufferPool ss cc)
+            `E.catch` \RecvGivenUp -> return ""
       where
         handler :: E.IOException -> IO ByteString
         handler e
             | ioeGetErrorType e == InvalidArgument = return ""
             | otherwise = E.throwIO e
 
+    -- sendfile() gives up on 'connSendGiveUp' as the sends below do.
     sendfile writeBufferRef fid offset len hook headers = do
         writeBuffer <- readIORef writeBufferRef
-        sendFile
-            s
-            writeBuffer
-            sendall
-            fid
-            offset
-            len
-            hook
-            headers
+        giving $ sendFileWith s writeBuffer sendall fid offset len hook headers
 
     -- A send gives up on 'connSendGiveUp' rather than waiting for the
     -- last resort, which does not reach a send on Windows.
-    sendall bs = do
+    sendall bs = giving $ Sock.sendAllWith s bs
+    sendmany bss = giving $ Sock.sendManyWith s bss
+    giving send = do
         giveUp <- readTVarIO $ connSendGiveUp cc
         E.handleJust
             ( \e ->
@@ -147,7 +143,7 @@ socketConnection set cc s = (`E.onException` close s) $ do
                     else Nothing
             )
             E.throwIO
-            (Sock.sendAllWith s bs giveUp)
+            (send giveUp)
             >>= either (\_ -> E.throwIO T.TimeoutThread) return
 
 -- | The state warp keeps for one connection.  It is made before the
@@ -179,11 +175,14 @@ newConnContext set = do
 -- read and the shutdown are waited for at once, inside 'receiveWith'.
 makeGracefulRecv :: Socket -> BufferPool -> ServerState -> TVar Int -> Recv
 makeGracefulRecv sock pool ss appsInProgress =
-    makeGracefulRecvWith sock pool ss appsInProgress retry (return ()) retry
+    makeGracefulRecvWith sock pool ss appsInProgress retry (return ()) retry (return "")
 
 -- | 'makeGracefulRecv' which also gives up when the 'Watchdog' decides
--- that the connection timed out, by throwing 'T.TimeoutThread', and ends
--- as at end of input when 'connRecvGiveUp' fires.
+-- that the connection timed out, by throwing 'T.TimeoutThread'.  Given up
+-- on by the shutdown or by 'connRecvGiveUp', it throws 'RecvGivenUp'
+-- rather than ending as at end of input: a TLS backend would take @""@
+-- for the peer's EOF and not send close_notify.  A connection's own recv
+-- turns it into @""@.
 --
 -- The timeout is composed with the socket readiness in a single STM
 -- transaction, so a receiving thread is never killed from outside
@@ -201,27 +200,66 @@ makeWatchedRecv sock pool ss cc = do
         (timedOutSTM $ connWatchdog cc)
         (readTVar (connHandedOver cc) >>= check . not)
         giveUp
+        (E.throwIO RecvGivenUp)
 
-data GiveUp = ShuttingDown | TimedOut
+-- | Why a receive on a connection gave up.
+--
+-- @since 3.5.0
+data GiveUp
+    = -- | The server is shutting down, or 'connRecvGiveUp' fired: the
+      --   end of input, as the peer's EOF is.
+      ShuttingDown
+    | -- | The watchdog timed the connection out.
+      TimedOut
 
-makeGracefulRecvWith
-    :: Socket -> BufferPool -> ServerState -> TVar Int -> STM () -> STM () -> STM () -> Recv
-makeGracefulRecvWith sock pool ss appsInProgress timedOut notHandedOver giveUp = do
-    r <- receiveWith sock pool $
-        -- when shutting down or told to give up
-        ((checkShutdown <|> giveUp) $> ShuttingDown)
+-- | What a receive on this connection gives up on, as 'makeWatchedRecv'
+--   does, for a connection which receives through something else: TLS's
+--   @recvDataWith@, say.  It is taken anew for each receive, as
+--   'connRecvGiveUp' changes.
+--
+-- @since 3.5.0
+watchedGiveUp :: ServerState -> ConnContext -> IO (STM GiveUp)
+watchedGiveUp ss cc = do
+    giveUp <- readTVarIO $ connRecvGiveUp cc
+    return $
+        gracefulGiveUp
+            ss
+            (connAppsInProgress cc)
+            (timedOutSTM $ connWatchdog cc)
+            (readTVar (connHandedOver cc) >>= check . not)
+            giveUp
+
+gracefulGiveUp
+    :: ServerState -> TVar Int -> STM () -> STM () -> STM () -> STM GiveUp
+gracefulGiveUp ss appsInProgress timedOut notHandedOver giveUp =
+    -- when shutting down or told to give up
+    ((checkShutdown <|> giveUp) $> ShuttingDown)
         <|>
         -- when the watchdog gave up on this connection
         (timedOut $> TimedOut)
-    case r of
-        Left ShuttingDown -> return ""
-        Left TimedOut -> E.throwIO T.TimeoutThread
-        Right bs -> return bs
   where
     checkShutdown = do
         notHandedOver
         check =<< currentShuttingDownStateSTM ss
         check . (<= 0) =<< readTVar appsInProgress
+
+makeGracefulRecvWith
+    :: Socket
+    -> BufferPool
+    -> ServerState
+    -> TVar Int
+    -> STM ()
+    -> STM ()
+    -> STM ()
+    -> Recv
+    -- ^ What a receive given up on answers
+    -> Recv
+makeGracefulRecvWith sock pool ss appsInProgress timedOut notHandedOver giveUp givenUp = do
+    r <- receiveWith sock pool $ gracefulGiveUp ss appsInProgress timedOut notHandedOver giveUp
+    case r of
+        Left ShuttingDown -> givenUp
+        Left TimedOut -> E.throwIO T.TimeoutThread
+        Right bs -> return bs
 
 -- | Run an 'Application' on the given port.
 -- This calls 'runSettings' with 'defaultSettings'.
