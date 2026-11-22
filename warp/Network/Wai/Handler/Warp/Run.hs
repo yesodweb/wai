@@ -41,10 +41,12 @@ import Network.Socket (
     fdSocket,
 #endif
     getSocketName,
+    getSocketOption,
     isClosedSocketError,
+    isSupportedSocketOption,
     isTransientAcceptError,
     unsafeClose,
-    withReadable,
+    acceptWith,
     setSocketOption,
     withSocketsDo,
  )
@@ -292,16 +294,28 @@ instance E.Exception AcceptStopped
 
 makeListener :: Settings -> Socket -> IO Listener
 makeListener set socket = do
+    listening <- isListening
+    unless listening $
+        E.throwIO $
+            -- Not 'InvalidArgument', which network takes for a closed socket.
+            IOError Nothing IllegalOperation "Warp" "the socket is not listening" Nothing Nothing
     stopping <- newTVarIO False
     settingsInstallShutdownHandler set $ atomically $ writeTVar stopping True
     return
         Listener
             { acceptOrStop = closedAsStopped $ do
-                r <- withReadable socket (told stopping) $ settingsAccept set socket
+                r <- acceptWith socket (told stopping)
                 return $ either (const Nothing) Just r
             , closeListener = unsafeClose socket
             }
   where
+    -- Where network can tell: not on macOS.  A closed socket is left to
+    -- the accept loop, which ends quietly on it.
+    isListening
+        | isSupportedSocketOption AcceptConn =
+            ((/= 0) <$> getSocketOption socket AcceptConn) `E.catch` \e ->
+                if isClosedSocketError e then return True else E.throwIO e
+        | otherwise = return True
     told stopping = check =<< readTVar stopping
     -- Closing the listening socket is how a server was stopped before there
     -- was anything to tell, and callers that do it are still out there. It
@@ -329,6 +343,10 @@ makeListener set socket = do
 --
 -- Note that the 'settingsPort' will still be passed to 'Application's via the
 -- 'serverPort' record.
+--
+-- The socket has to be listening.  One which is not is refused with an
+-- 'IOError' where network can tell, which is everywhere but macOS; there,
+-- it is waited on for good.
 runSettingsSocket :: Settings -> Socket -> Application -> IO ()
 runSettingsSocket oldSettings socket app = do
     listener <- makeListener oldSettings socket
@@ -484,7 +502,11 @@ acceptConnection set listener getConnMaker app counter ii fdRef = do
     -- Warp forks a thread per connection and nothing else owns them, so
     -- without this they go on running after the caller of 'runSettings'
     -- has been handed its exception back.  See #1126.
-    flip (T.stopAfter (threadManager counter)) (const $ return ()) $ do
+    -- The kills are only sent by then: what was killed is given a moment
+    -- to unwind before the caches it may use are torn down.  A connection
+    -- resisting longer, as an HTTP/2 one may for http2's own 5 s, is left
+    -- to it, as an application resisting a kill always was.
+    flip (T.stopAfter (threadManager counter)) (\_ -> void $ waitForZeroFor counter 2_000_000) $ do
         void $ E.mask_ acceptLoop
         -- Nothing is waiting on the listening socket any more, so it can be
         -- closed and the port left to a successor rather than held for as
@@ -530,7 +552,13 @@ acceptConnection set listener getConnMaker app counter ii fdRef = do
                 let getErrno (Errno cInt) = cInt
                     isErrno err = ioe_errno e == Just (getErrno err)
                     isFdExhaustion = isErrno eMFILE
+#if WINDOWS
+                    -- closesocket() gives an accept() blocked on the socket
+                    -- WSAEINTR, which network takes for a closed socket.
+                    isIntentionallyClosedSocket = isErrno eBADF || isClosedSocketError e
+#else
                     isIntentionallyClosedSocket = isErrno eBADF
+#endif
                 -- isTransientAcceptError is about one queued connection
                 -- rather than about the listening socket, and says which
                 -- errno those are. The connection has left the queue by
@@ -578,11 +606,11 @@ acceptConnection set listener getConnMaker app counter ii fdRef = do
         when (fdExhaustion /= FdExhausted) $
             settingsOnException set Nothing $ E.toException e
         hasDecreased <- waitForDecreased counter
-        -- If we get 'NoConnections', that means the file
-        -- descriptor exhaustion is outside of our control.
-        -- We flag it so that 'settingsOnException' doesn't get
-        -- called until the exhaustion issue is resolved.
-        when (hasDecreased == NoConnections) $ setFdExhaustion fdRef
+        -- Unless a connection ended, the exhaustion goes on: outside of
+        -- our control ('NoConnections'), or ours still open after a while
+        -- ('StillOpen').  We flag it so that 'settingsOnException' doesn't
+        -- get called again until the exhaustion issue is resolved.
+        when (hasDecreased /= HasDecreased) $ setFdExhaustion fdRef
 
 -- Fork a new worker thread for this connection maker, and ask for a
 -- function to unmask (i.e., allow async exceptions to be thrown).
