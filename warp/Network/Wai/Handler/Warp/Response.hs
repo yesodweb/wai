@@ -122,13 +122,8 @@ sendResponse
     -- ^ Returing True if the connection is persistent.
 sendResponse settings conn ii th req reqidxhdr src response = do
     -- Decide connection persistence
-    isShuttingDown <-
-        case settingsServerState settings of
-            Just serverState -> currentShuttingDownState serverState
-            -- Should never be reached!
-            -- (cf. 'makeServerState' in 'runSettingsConnectionMakerSecure')
-            Nothing -> pure False
-    let shouldPersist = not isShuttingDown && ret
+    shuttingDown <- isShuttingDown settings
+    let shouldPersist = not shuttingDown && ret
         addConnection hs =
             if shouldPersist || responseWantsToClose
                 then hs

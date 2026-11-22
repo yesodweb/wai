@@ -128,10 +128,6 @@ data Settings = Settings
     -- shuts the live connections down gracefully.  It is not an action
     -- which closes the listening socket, and should not be used as one.
     --
-    -- Except on Windows, and when warp is built against @network@ older
-    -- than 3.2.2, where warp cannot wait on a socket and a shutdown closes
-    -- it directly, as it did before.
-    --
     -- Default: no action
     --
     -- @since 3.0.1
@@ -332,6 +328,11 @@ currentShuttingDownState = readShuttingDown . serverShuttingDown
 -- @since 3.4.13
 currentShuttingDownStateSTM :: ServerState -> STM Bool
 currentShuttingDownStateSTM = readShuttingDownSTM . serverShuttingDown
+
+-- | Whether the server of the 'Settings' is shutting down: 'False' when the
+-- 'Settings' has no 'ServerState'.
+isShuttingDown :: Settings -> IO Bool
+isShuttingDown = maybe (return False) currentShuttingDownState . settingsServerState
 
 -- | The default settings for the Warp server. See the individual settings for
 -- the default value.
