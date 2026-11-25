@@ -54,6 +54,7 @@ Test-Suite spec
                , bytestring
                , hspec >= 2
                , network >= 3.2.12
+               , tls
                , wai
                , warp >= 3.4.18 && < 3.6
                , warp-tls
