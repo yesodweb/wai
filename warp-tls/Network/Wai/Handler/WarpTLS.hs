@@ -444,7 +444,9 @@ mkConn tlsset set s params = do
         resetIsEOF (recvWith s 4096 giveUp)
             `onException` unsafeClose s
     switch firstBS
-        | S.null firstBS = unsafeClose s >> throwIO ClientClosedConnectionPrematurely
+        -- A client which connects and closes without sending anything,
+        -- such as a probe.  warp does not display 'ConnectionClosedByPeer'.
+        | S.null firstBS = unsafeClose s >> throwIO ConnectionClosedByPeer
 #if MIN_VERSION_warp(3,5,0)
         | S.head firstBS == 0x16 = httpOverTls tlsset set cc s firstBS params
         | otherwise = plainHTTP tlsset set cc s firstBS
@@ -520,6 +522,15 @@ closeWaitingForFIN set h2 s = do
 
 #endif
 
+-- | Throws 'ConnectionClosedByPeer' when the peer closes during the
+-- handshake, the way warp does when the peer closes before the handshake,
+-- instead of a handshake failure, which warp would display.
+closedEarly :: IO a -> IO a
+closedEarly = handleJust eof (\_ -> throwIO ConnectionClosedByPeer)
+  where
+    eof (TLS.HandshakeFailed TLS.Error_EOF) = Just ()
+    eof _ = Nothing
+
 throughAsync :: IO a -> SomeException -> IO a
 throughAsync action (SomeException e)
   | isAsyncException e = E.throwIO e
@@ -559,7 +570,7 @@ httpOverTls TLSSettings{..} set cc s bs0 params =
         TLS.contextHookSetLogging ctx tlsLogging
         -- A handshake which the watchdog or the shutdown stops is not
         -- displayed, like a stopped first read.
-        TLS.handshakeWith ctx (timedOutSTM (connWatchdog cc) <|> shuttingDownSTM ss)
+        closedEarly (TLS.handshakeWith ctx (timedOutSTM (connWatchdog cc) <|> shuttingDownSTM ss))
             >>= timedOutOnLeft
         TLS.getNegotiatedProtocol ctx >>= I.writeIORef h2 . (== Just "h2")
         mysa <- getSocketName s
@@ -689,11 +700,11 @@ httpOverTls TLSSettings{..} set s bs0 params =
             -- tls reports a handshake ended by the shutdown as a failed
             -- handshake.  Throw 'TimeoutThread' instead, like the first read
             -- above, so that warp does not display it by default.
-            TLS.handshake ctx `E.catch` \e -> do
+            closedEarly $ TLS.handshake ctx `E.catch` \e -> do
                 down <- atomically $ currentShuttingDownStateSTM ss
                 if down then throwIO TimeoutThread else throwIO (e :: TLS.TLSException)
 #else
-            TLS.handshake ctx
+            closedEarly $ TLS.handshake ctx
 #endif
             TLS.getNegotiatedProtocol ctx >>= I.writeIORef h2 . (== Just "h2")
             mysa <- getSocketName s
@@ -1037,6 +1048,9 @@ recvPlain ref fallback = do
 
 data WarpTLSException
     = InsecureConnectionDenied
-    | ClientClosedConnectionPrematurely
+    | -- | No longer thrown: warp's 'ConnectionClosedByPeer' is thrown
+      -- instead.
+      ClientClosedConnectionPrematurely
     deriving (Show)
+{-# DEPRECATED ClientClosedConnectionPrematurely "No longer thrown: catch warp's ConnectionClosedByPeer instead" #-}
 instance Exception WarpTLSException
