@@ -2,6 +2,14 @@
 
 ## 0.5.3
 
+A managed thread can now be stopped and waited for: `stopGracefullyAfter`
+gives the threads a grace to end by themselves before killing them,
+`withThreadManager` stops the manager with its scope,
+`forkManagedResult` forks a thread whose result can be waited for, and
+`waitUntilAllGoneFor` waits for at most a given time.  Kills come from
+threads of their own, and the waiter of a managed thread is handed
+synchronous exceptions only.
+
 * New `System.Watchdog`, an alternative to `System.TimeManager`: one
   timeout supervisor per task, a network connection or anything else
   that runs for a while. The task records what it is doing in a context,
@@ -27,6 +35,8 @@
   manager, which held up every timer in the process while the thread
   could not take the exception.
   [#1171](https://github.com/yesodweb/wai/pull/1171)
+* Stop managed threads, and Watchdog and Windows fixes
+  [#1181](https://github.com/yesodweb/wai/pull/1181)
 
 ## 0.5.2
 
