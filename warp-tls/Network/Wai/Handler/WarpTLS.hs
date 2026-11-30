@@ -76,7 +76,7 @@ import Control.Exception (
  )
 import qualified Control.Exception as E
 import Control.Monad (guard, void)
-#if !MIN_VERSION_warp(3,5,0) || !MIN_VERSION_tls(2,6,4)
+#if !MIN_VERSION_warp(3,5,0)
 import Data.Bits (shiftR)
 #endif
 import qualified Data.ByteString as S
@@ -112,7 +112,7 @@ import Network.Wai.Handler.Warp
 import Network.Wai.Handler.Warp.Internal
 import Network.Wai.Handler.WarpTLS.Internal
 import System.IO.Error (ioeGetErrorType, isEOFError)
-#if !MIN_VERSION_warp(3,5,0)
+#if !MIN_VERSION_warp(3,5,0) || !MIN_VERSION_tls(2,6,4)
 import System.Timeout (timeout)
 #endif
 
@@ -718,10 +718,13 @@ httpOverTls TLSSettings{..} set s bs0 params =
 #endif
             TLS.getNegotiatedProtocol ctx >>= I.writeIORef h2 . (== Just "h2")
             mysa <- getSocketName s
-#if MIN_VERSION_warp(3,4,13) && !MIN_VERSION_warp(3,5,0)
-            attachConnWith byeTimeout mysa ctx appsInProgress
+#if MIN_VERSION_warp(3,5,0)
+            -- The backend gives up by itself, so close_notify needs no bound.
+            attachConnWith Nothing mysa ctx
+#elif MIN_VERSION_warp(3,4,13)
+            attachConnWith (Just byeTimeout) mysa ctx appsInProgress
 #else
-            attachConnWith byeTimeout mysa ctx
+            attachConnWith (Just byeTimeout) mysa ctx
 #endif
 #if !MIN_VERSION_warp(3,5,0)
         case mconn of
@@ -738,12 +741,14 @@ httpOverTls TLSSettings{..} set s bs0 params =
 #else
         throughAsync (return "") e
 #endif
+#if !MIN_VERSION_warp(3,5,0)
     -- A peer which does not read is why a timed-out connection is
     -- closed, so close_notify is given a quarter of the timeout, at most
     -- a second, rather than waiting for that peer for ever.
     byeTimeout
         | settingsTimeout set <= 0 = 1_000_000
         | otherwise = min 1_000_000 $ timeoutMicros set `shiftR` 2
+#endif
     gracefulCloser
 #if MIN_VERSION_warp(3,4,21)
         | settingsUnsafeClose set = unsafeGracefulClose
@@ -824,7 +829,7 @@ httpOverTls TLSSettings{..} set s bs0 params =
             throwIO
 
 #endif
-#if !MIN_VERSION_warp(3,5,0) || !MIN_VERSION_tls(2,6,4)
+#if !MIN_VERSION_warp(3,5,0)
 -- | 'settingsTimeout' in microseconds, clamped not to overflow.
 timeoutMicros :: Settings -> Int
 timeoutMicros set = min (maxBound `div` 1_000_000) (settingsTimeout set) * 1_000_000
@@ -841,6 +846,11 @@ instance TLS.HasBackend GivingUpBackend where
 
 #endif
 -- | Get "Connection" and "Transport" for a TLS connection that is already did the handshake.
+--   close_notify is given a second.  warp cannot give up on this
+--   context's receives and sends: with warp 3.5.0 and later, its backend
+--   may end them by throwing 'RecvGivenUp', and warp kills the
+--   connection's thread otherwise.
+--
 -- @since 3.4.7
 attachConn
     :: SockAddr
@@ -851,22 +861,19 @@ attachConn
     -- Since Warp 3.5.0, it keeps what it needs for a connection beside the
     -- 'Connection', so there is nothing of warp's to hand in here any more.
     -> IO (Connection, Transport)
-attachConn = attachConnWith 1_000_000
+attachConn = attachConnWith (Just 1_000_000)
 
--- | 'attachConn' giving close_notify the microseconds given.  With warp
---   3.5.0 and later the number is not used: close_notify gives up with
---   warp's send, like the connection's other writes.
+-- | 'attachConn' giving close_notify the microseconds given, or no
+--   bound when the backend gives up by itself.
 attachConnWith
-    :: Int
+    :: Maybe Int
     -> SockAddr
     -> TLS.Context
 #if MIN_VERSION_warp(3,4,13) && !MIN_VERSION_warp(3,5,0)
     -> TVar Int
 #endif
     -> IO (Connection, Transport)
-#if MIN_VERSION_warp(3,5,0)
-attachConnWith _ mysa ctx = do
-#elif MIN_VERSION_warp(3,4,13)
+#if MIN_VERSION_warp(3,4,13) && !MIN_VERSION_warp(3,5,0)
 attachConnWith byeTimeout mysa ctx appsInProgress = do
 #else
 attachConnWith byeTimeout mysa ctx = do
@@ -944,17 +951,21 @@ attachConnWith byeTimeout mysa ctx = do
             void (tryIO sendBye)
                 `finally` TLS.contextClose ctx
 
-        sendBye =
-#if !MIN_VERSION_warp(3,5,0)
-            -- Warp bounds what 'connClose' sends from 3.5.0 on.
-            timeout byeTimeout $
+        sendBye = case byeTimeout of
+            Nothing -> closedByPeer $ TLS.bye ctx
+#if MIN_VERSION_warp(3,5,0) && MIN_VERSION_tls(2,6,4)
+            Just us -> do
+                late <- registerDelay us
+                closedByPeer $ TLS.byeWith ctx (readTVar late >>= check)
+#else
+            Just us -> void $ timeout us $ closedByPeer $ TLS.bye ctx
 #endif
-            -- It's fine if the connection was closed by the other side before
-            -- receiving close_notify, see RFC 5246 section 7.2.1.
+        -- It's fine if the connection was closed by the other side before
+        -- receiving close_notify, see RFC 5246 section 7.2.1.
+        closedByPeer =
             handleJust
                 (\e -> guard (e == ConnectionClosedByPeer) >> return e)
                 (const (return ()))
-                (TLS.bye ctx)
 
 getTLSinfo :: TLS.Context -> IO Transport
 getTLSinfo ctx = do
