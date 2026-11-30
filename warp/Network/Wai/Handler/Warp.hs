@@ -253,11 +253,10 @@ setOnOpen x y = y{settingsOnOpen = x}
 setOnClose :: (SockAddr -> IO ()) -> Settings -> Settings
 setOnClose x y = y{settingsOnClose = x}
 
--- | "Slow-loris" timeout lower-bound value in seconds.  Connections where
--- network progress is made less frequently than this may be closed.  In
--- practice many connections may be allowed to go without progress for up to
--- twice this amount of time.  Note that this timeout is not applied to
--- application code, only network progress.
+-- | "Slow-loris" timeout in seconds.  A connection which makes no network
+-- progress for this long is closed; the watchdog may notice it up to a
+-- quarter of the timeout (at most a second) late.  It is not applied to
+-- application code, only network progress.  Zero or less means none.
 --
 -- Default value: 30
 --
@@ -271,6 +270,7 @@ setTimeout x y = y{settingsTimeout = x}
 -- @since 2.1.0
 setManager :: Manager -> Settings -> Settings
 setManager x y = y{settingsManager = Just x}
+{-# DEPRECATED setManager "only settingsTimeout is used for time-outs" #-}
 
 -- | Cache duration time of file descriptors in seconds. 0 means that the cache mechanism is not used.
 --
@@ -355,7 +355,7 @@ getOnException = settingsOnException
 getOnConnectionException :: Settings -> SockAddr -> SomeException -> IO ()
 getOnConnectionException = onConnectionException
 
--- | Get the graceful shutdown timeout
+-- | Get the graceful shutdown timeout, in seconds.
 --
 -- @since 3.2.8
 getGracefulShutdownTimeout :: Settings -> Maybe Int

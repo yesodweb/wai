@@ -1,6 +1,7 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE ImpredicativeTypes #-}
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternGuards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -61,6 +62,8 @@ onConnectionException settings address =
 -- and the various \'set\' functions to modify individual fields. For example:
 --
 -- > setTimeout 20 defaultSettings
+--
+-- Durations here are in seconds.
 data Settings = Settings
     { settingsPort :: Port
     -- ^ Port to listen on. Default value: 3000
@@ -515,3 +518,11 @@ warpVersion =
 #else
   "unknown"
 #endif
+
+-- | Seconds in microseconds, clamped: past about 35 minutes on 32 bits
+--   the product overflows.  None, or fewer, is 0.
+secondsToMicros :: Int -> Int
+secondsToMicros seconds
+    | seconds <= 0 = 0
+    | seconds >= maxBound `div` 1_000_000 = maxBound
+    | otherwise = seconds * 1_000_000

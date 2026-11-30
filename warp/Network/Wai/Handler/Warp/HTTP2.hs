@@ -119,7 +119,7 @@ http2 settings ii conn cc transport app peersa _th bs = do
                 , H2.confPeerSockAddr = peersa
                 , -- How long warp would have given it, for the library to
                   -- supervise the connection with from here.
-                  H2.confTimeout = S.settingsTimeout settings * 1000000
+                  H2.confTimeout = S.secondsToMicros $ S.settingsTimeout settings
                 }
     ok <- checkTLS
     setConnHTTP2 conn True

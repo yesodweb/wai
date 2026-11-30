@@ -154,7 +154,7 @@ socketConnection set cc s = (`E.onException` close s) $ do
 -- @since 3.5.0
 newConnContext :: Settings -> IO ConnContext
 newConnContext set = do
-    wd <- newConnWatchdog $ settingsTimeout set * 1_000_000
+    wd <- newConnWatchdog $ secondsToMicros $ settingsTimeout set
     appsInProgress <- newTVarIO 0
     sendGiveUp <- newTVarIO $ timedOutSTM wd
     recvGiveUp <- newTVarIO retry
@@ -484,9 +484,9 @@ withII set action =
                     let ii = InternalInfo tm dc fdc fic
                     action ii
   where
-    !fdCacheDurationInMicroseconds = settingsFdCacheDuration set * 1_000_000
-    !fdFileInfoDurationInMicroseconds = settingsFileInfoCacheDuration set * 1_000_000
-    !timeoutInMicroseconds = settingsTimeout set * 1_000_000
+    !fdCacheDurationInMicroseconds = secondsToMicros $ settingsFdCacheDuration set
+    !fdFileInfoDurationInMicroseconds = secondsToMicros $ settingsFileInfoCacheDuration set
+    !timeoutInMicroseconds = secondsToMicros $ settingsTimeout set
     withTimeoutManager f = case settingsManager set of
         Just tm -> f tm
         Nothing ->
@@ -704,7 +704,7 @@ fork set ConnMaker{makeConnection, abandonConnection} addr app counter ii = do
     -- A quarter of the timeout, at most a second, and a second for none.
     closeTimeout
         | settingsTimeout set <= 0 = 1_000_000
-        | otherwise = min 1_000_000 $ settingsTimeout set * 250_000
+        | otherwise = min 1_000_000 $ secondsToMicros (settingsTimeout set) `shiftR` 2
 
     -- An HTTP/2 connection is handed on to the http2 library, which
     -- supervises it from there ('Warp.HTTP2.http2'), so what is watched
@@ -817,14 +817,8 @@ gracefulShutdown set counter = do
         Nothing ->
             waitForZero counter
         (Just seconds) ->
-            void $ waitForZeroFor counter $ toMicros seconds
+            void $ waitForZeroFor counter $ secondsToMicros seconds
   where
-    -- Clamped: past about 35 minutes on 32 bits the product overflows.
-    toMicros seconds
-        | seconds <= 0 = 0
-        | seconds >= maxBound `div` microsPerSecond = maxBound
-        | otherwise = seconds * microsPerSecond
-    microsPerSecond = 1_000_000
     setShuttingDown =
         case settingsServerState set of
             Nothing -> pure ()

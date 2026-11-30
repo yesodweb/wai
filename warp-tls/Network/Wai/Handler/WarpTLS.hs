@@ -1,4 +1,5 @@
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternGuards #-}
 {-# LANGUAGE RankNTypes #-}
@@ -75,6 +76,7 @@ import Control.Exception (
  )
 import qualified Control.Exception as E
 import Control.Monad (guard, void)
+import Data.Bits (shiftR)
 import qualified Data.ByteString as S
 import qualified Data.ByteString.Lazy as L
 import qualified Data.IORef as I
@@ -420,11 +422,10 @@ mkConn tlsset set cc s params = (`E.onException` unsafeClose s) $ do
       Right bs -> switch bs
 #else
 mkConn tlsset set s params = do
-    let tm = settingsTimeout set * 1000000
     -- The first read is given up on when the deadline passes, rather than
     -- interrupted by 'timeout': an asynchronous exception does not reach a
     -- thread blocked in a socket call on Windows.
-    expired <- registerDelay tm
+    expired <- registerDelay $ timeoutMicros set
     ebs <- recvFirstBS (check =<< readTVar expired)
     case ebs of
       Left () -> throwIO IncompleteHeaders
@@ -515,8 +516,7 @@ httpOverTls TLSSettings{..} set s bs0 params =
         -- connection, and a read that has to give up does so by itself.
         do
 #else
-        let tm = settingsTimeout set * 1000000
-        mconn <- timeout tm $ do
+        mconn <- timeout (timeoutMicros set) $ do
 #endif
 #if MIN_VERSION_warp(3,5,0)
             -- A handshake ended by the shutdown is a quiet end, as a first
@@ -552,8 +552,8 @@ httpOverTls TLSSettings{..} set s bs0 params =
     -- closed, so close_notify is given a quarter of the timeout, at most
     -- a second, rather than waiting for that peer for ever.
     byeTimeout
-        | settingsTimeout set <= 0 = 1000000
-        | otherwise = max 1 $ min 1000000 $ settingsTimeout set * 250000
+        | settingsTimeout set <= 0 = 1_000_000
+        | otherwise = min 1_000_000 $ timeoutMicros set `shiftR` 2
     gracefulCloser
 #if MIN_VERSION_warp(3,4,21)
         | settingsUnsafeClose set = unsafeGracefulClose
@@ -632,6 +632,10 @@ httpOverTls TLSSettings{..} set s bs0 params =
             )
             throwIO
 
+-- | 'settingsTimeout' in microseconds, clamped not to overflow.
+timeoutMicros :: Settings -> Int
+timeoutMicros set = min (maxBound `div` 1_000_000) (settingsTimeout set) * 1_000_000
+
 #if MIN_VERSION_warp(3,5,0) && MIN_VERSION_tls(2,6,0)
 -- | A 'TLS.Backend' whose receive can also be given up on.
 data GivingUpBackend = GivingUpBackend TLS.Backend TLS.RecvWith
@@ -653,7 +657,7 @@ attachConn
     -- Since Warp 3.5.0, it keeps what it needs for a connection beside the
     -- 'Connection', so there is nothing of warp's to hand in here any more.
     -> IO (Connection, Transport)
-attachConn = attachConnWith 1000000
+attachConn = attachConnWith 1_000_000
 
 -- | 'attachConn' giving close_notify the microseconds given.  With warp
 --   3.5.0 and later the number is not used: close_notify gives up with
