@@ -691,7 +691,7 @@ killAlive wtid ref e = E.mask_ $ do
     when won $
         void $
             forkIO $
-                (deRefWeak wtid >>= mapM_ (`E.throwTo` e))
+                (labelMe "time-manager: kill" >> deRefWeak wtid >>= mapM_ (`E.throwTo` e))
                     `E.finally` putMVar done ()
     return won
 

@@ -66,6 +66,7 @@ import Data.Bits (shiftR)
 import qualified Data.IORef as I
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Conc.Sync (labelThread)
 import System.IO.Unsafe (unsafePerformIO)
 import System.Mem.Weak (deRefWeak)
 import System.TimeManager.Internal
@@ -158,7 +159,7 @@ withHandleKillThread mgr onTimeout action
         swallowed <- I.newIORef False
         let tryClaim = I.atomicModifyIORef' claimed $ \b -> (True, not b)
             kill =
-                (deRefWeak wtid >>= mapM_ (`E.throwTo` TimeoutThread))
+                (labelKiller >> deRefWeak wtid >>= mapM_ (`E.throwTo` TimeoutThread))
                     `E.finally` putMVar delivered ()
             -- Neither the action nor the kill once the body has left.
             -- Forked: 'throwTo' blocks while this thread is masked, and the
@@ -518,7 +519,7 @@ registerKillThread m onTimeout = do
             mtid <- deRefWeak wtid
             case mtid of
                 Nothing -> pure ()
-                Just tid' -> void . forkIO $ E.throwTo tid' TimeoutThread
+                Just tid' -> void . forkIO $ labelKiller >> E.throwTo tid' TimeoutThread
 
 ----------------------------------------------------------------
 
@@ -539,3 +540,7 @@ withManager'
     -> IO a
 withManager' = withManager
 {-# DEPRECATED withManager' "This function is the same as 'withManager' since version 0.3.0" #-}
+
+-- | Naming a thread forked to deliver 'TimeoutThread'.
+labelKiller :: IO ()
+labelKiller = myThreadId >>= \t -> labelThread t "time-manager: timeout kill"

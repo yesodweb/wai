@@ -18,12 +18,13 @@ module System.TimeManager.Windows (
     updateTimeout,
 ) where
 
-import Control.Concurrent (ThreadId, forkIOWithUnmask, killThread, rtsSupportsBoundThreads, threadDelay)
+import Control.Concurrent (ThreadId, forkIOWithUnmask, killThread, myThreadId, rtsSupportsBoundThreads, threadDelay)
 import Control.Concurrent.STM
 import Control.Monad (unless, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Conc.Sync (labelThread)
 
 -- | There is nothing to keep: each timeout is its own thread.
 data Manager = Manager
@@ -51,7 +52,9 @@ registerTimeout _ us action = do
     cancelled <- newTVarIO False
     -- Unmasked, whatever the caller's masking: an uninterruptible one
     -- would keep 'unregisterTimeout' waiting on this thread for good.
-    tid <- forkIOWithUnmask $ \unmask -> unmask (wait ref st cancelled)
+    tid <- forkIOWithUnmask $ \unmask -> do
+        myThreadId >>= \t -> labelThread t "time-manager: timer"
+        unmask (wait ref st cancelled)
     pure $ TimeoutKey ref st cancelled tid
   where
     wait ref st cancelled = do
