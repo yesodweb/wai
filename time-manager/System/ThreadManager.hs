@@ -154,9 +154,8 @@ reserveManaged ThreadManager{..} = E.mask_ $ do
 --
 --   The reservation is given back only once the thread is recorded, so
 --   that it is counted throughout.
---   A thread which gets here after 'stopAfter' has stopped the manager is
---   refused rather than registered: the action is not run, and this
---   returns.
+--   If 'stopAfter' has already stopped the manager, the action is not run
+--   and this returns immediately.
 --
 --   The reservation must be one kept by this manager.  Taking one kept by
 --   another lowers this manager's count instead of that one's: the other
@@ -175,9 +174,12 @@ release ThreadManager{..} (Reservation ref) = E.mask_ $ do
 
 ----------------------------------------------------------------
 
--- | The exception a manager kills its threads with.  A thread ends quietly
---   on one its own manager threw; one thrown otherwise ends it as any
---   other exception does.
+-- | The exception a manager kills its threads with.  A thread killed by
+--   its own manager ends without rethrowing it.  If the exception comes
+--   from anywhere else, it is rethrown like any other exception.
+--
+--   @Just e@ means that the action given to 'stopAfter' (or a function
+--   built on it) ended with the exception @e@.
 data KilledByThreadManager = KilledByThreadManager (Maybe SomeException)
     deriving (Show)
 
@@ -185,17 +187,16 @@ instance Exception KilledByThreadManager where
     toException = E.asyncExceptionToException
     fromException = E.asyncExceptionFromException
 
--- | Running an action with a manager of its own, which is stopped once the
---   action is done, however it ends: the threads left are killed, as the
---   last resort, and waited for for at most this many microseconds.  A
---   thread which does not end by then is left, still counted.
+-- | Runs an action with a new manager, and stops the manager when the
+--   action ends, normally or with an exception.  The remaining threads
+--   are killed immediately, and waited for for at most the given number
+--   of microseconds.  Threads which have not ended by then are left.
 --
---   This kills at once.  Threads which should end by themselves first are
---   told by the caller's own means, or stopped with 'stopGracefullyAfter'
---   inside: a thread that one has killed is not killed again here.
+--   To let threads end by themselves before they are killed, use
+--   'stopGracefullyAfter' inside the action.
 --
---   An exception arriving meanwhile ends the wait, and is thrown from
---   here in place of the action's result.
+--   If an exception arrives during the wait, the wait ends, and that
+--   exception is thrown instead of the action's result.
 --
 -- @since 0.5.3
 withThreadManager :: Int -> (ThreadManager -> IO a) -> IO a
@@ -278,7 +279,8 @@ killAll ThreadManager{..} ma = do
 -- Once the action is done, the manager is stopped as by 'stopAfter', which
 -- 'waitStoppingSTM' tells the threads.  They are given this many
 -- microseconds to end by themselves, and only the ones still there after
--- that are killed, as the last resort.  The cleanup runs then.
+-- that are killed, as the last resort.  The cleanup runs then, and as in
+-- 'stopAfter', an exception from the action is rethrown after it.
 --
 -- This is for threads of the caller's own, which wait for
 -- 'waitStoppingSTM' alongside what they wait for.  Threads running code
@@ -304,9 +306,10 @@ stopGracefullyAfter mgr@ThreadManager{..} grace action cleanup =
         cleanup $ either Just (const Nothing) ma
         either E.throwIO (const $ either E.throwIO return ma) waited
 
--- | Succeeding once the manager has been stopped, by 'stopAfter' or
---   'stopGracefullyAfter'.  A managed thread waits for this alongside what
---   it waits for, and ends by itself when it succeeds.
+-- | Succeeds once the manager has been stopped by 'stopAfter' or
+--   'stopGracefullyAfter'.  A managed thread can wait for this together
+--   with its own events, e.g. @waitStoppingSTM mgr \`orElse\` readTChan ch@,
+--   and end by itself when this succeeds.
 --
 -- @since 0.5.3
 waitStoppingSTM :: ThreadManager -> STM ()
@@ -415,11 +418,10 @@ forkManagedByFinally mgr fork label io final =
 
 -- | Fork a managed thread with a handle created by a timeout manager.
 --
---   The time manager is the caller's, since this manager has none: owning a
---   thread and timing it out are separate things, and only this pair of
---   functions needs both.  What needs them together is the state which
---   orders the timeout's kill and 'stopAfter''s with each other and with
---   the thread's end.
+--   The time manager ('T.Manager') is the caller's, since t'ThreadManager'
+--   has none: owning a thread and timing it out are separate things.
+--   This function takes both so that the timeout and 'stopAfter' kill the
+--   thread at most once, and not after its cleanup has started.
 forkManagedTimeout
     :: ThreadManager
     -> T.Manager
@@ -456,19 +458,26 @@ forkManagedTimeoutFinally mgr timmgr label io final =
 
 ----------------------------------------------------------------
 
--- | A managed thread whose end can be waited for, as an @Async@ of the
---   async package can: its result, or the exception it ended with.
+-- | A managed thread whose end can be waited for, like an @Async@ of the
+--   async package: it holds the result, or the exception the thread ended
+--   with.
 --
 -- @since 0.5.3
 data Managed a = Managed ThreadId (TMVar (Either SomeException a))
 
--- | Fork a managed thread whose end is kept for 'waitManagedSTM'.
+-- | Fork a managed thread whose result can be waited for with
+--   'waitManaged' or 'waitManagedSTM'.
 --
---   Nothing it ends with is thrown on, so nothing is printed: what to do
---   with it is the waiter's.  The waiter is handed synchronous exceptions
---   only, since it is not the one killed: 'StoppedByThreadManager' once the
---   manager killed the thread or did not run it, so a waiter never waits
---   for ever, and 'ManagedThreadKilled' for any other asynchronous one.
+--   The thread does not rethrow its exception, so nothing is printed; the
+--   waiter gets it instead.  The waiter never gets an asynchronous
+--   exception, because it is not the waiter that was killed:
+--
+--   * 'StoppedByThreadManager' if the manager killed the thread, or was
+--     stopped before the thread started.
+--
+--   * 'ManagedThreadKilled' if another asynchronous exception ended it.
+--
+--   Synchronous exceptions are given as they are.
 --
 -- @since 0.5.3
 forkManagedResult :: ThreadManager -> String -> IO a -> IO (Managed a)
@@ -476,9 +485,9 @@ forkManagedResult mgr label io = do
     var <- newEmptyTMVarIO
     let put = atomically . void . tryPutTMVar var
         stopped = put $ Left $ E.toException StoppedByThreadManager
-    -- Masked but for the action, so that a kill cannot land between the
-    -- action's end and its being kept.  The action runs in the caller's
-    -- masking state, as async's does.
+    -- Masked except during the action, so that a kill cannot arrive after
+    -- the action ends but before its result is stored.  The action runs
+    -- with the caller's masking state, as in async.
     tid <-
         E.mask $ \restore ->
             E.bracketOnError (reserveManaged mgr) (release mgr) $ \rsv ->
@@ -496,9 +505,9 @@ forkManagedResult mgr label io = do
                 _ -> E.toException $ ManagedThreadKilled e
         Nothing -> return e
 
--- | What a thread of 'forkManagedResult' ended with for its waiter when
---   its manager killed it or did not run it.  Synchronous: the waiter was
---   not killed.
+-- | Given to the waiter of a 'forkManagedResult' thread when its manager
+--   killed it or was stopped before it started.  This is a synchronous
+--   exception, because the waiter itself was not killed.
 --
 -- @since 0.5.3
 data StoppedByThreadManager = StoppedByThreadManager
@@ -506,9 +515,9 @@ data StoppedByThreadManager = StoppedByThreadManager
 
 instance Exception StoppedByThreadManager
 
--- | What a thread of 'forkManagedResult' ended with for its waiter when
---   an asynchronous exception of someone else's ended it.  Synchronous: the
---   waiter was not killed.
+-- | Given to the waiter of a 'forkManagedResult' thread when another
+--   asynchronous exception ended it.  This is a synchronous exception,
+--   because the waiter itself was not killed.
 --
 -- @since 0.5.3
 newtype ManagedThreadKilled = ManagedThreadKilled SomeException
@@ -536,8 +545,8 @@ waitManagedSTM (Managed _ var) = readTMVar var
 pollManagedSTM :: Managed a -> STM (Maybe (Either SomeException a))
 pollManagedSTM (Managed _ var) = tryReadTMVar var
 
--- | What a thread of 'forkManagedResult' returned, or its exception
---   thrown on, as @wait@ of the async package.
+-- | Waits for a 'forkManagedResult' thread to end, and returns its result
+--   or throws its exception, similar to @wait@ of the async package.
 --
 -- @since 0.5.3
 waitManaged :: Managed a -> IO a
@@ -549,11 +558,10 @@ waitManaged m = waiting (waitManagedSTM m) >>= either E.throwIO return
 waitEitherManaged :: Managed a -> Managed b -> IO (Either a b)
 waitEitherManaged a b = waiting $ waitEitherManagedSTM a b
 
--- | Waiting for threads of 'forkManagedResult', again if told that the
---   wait is blocked indefinitely.  Once nothing that could wake the threads
---   is reachable, the run-time system throws that to them and to whoever
---   waits for them at once, but they then end and say so.  Once, as async
---   does: again and again is a loop of collections for the run-time system.
+-- | Runs a wait, and retries it once on 'E.BlockedIndefinitelyOnSTM', as
+--   async does.  The run-time system may throw it to the waiter and to the
+--   threads waited for at the same time; those threads still store their
+--   results.  If the retry is blocked as well, the exception is thrown.
 waiting :: STM a -> IO a
 waiting stm = atomically stm `E.catch` \E.BlockedIndefinitelyOnSTM -> atomically stm
 
@@ -626,11 +634,11 @@ recorded mgr final body = E.mask $ \restore -> do
             )
                 `E.finally` clear mgr key
 
--- | No kill is decided on from here, and one decided on before is waited
---   for, taken and caught here.  'readMVar' is interruptible, so it
---   arrives although this runs masked; another exception meanwhile is
---   held until it has, and thrown then.  Uninterruptibly masked, the kill
---   could never arrive, and it is not waited for.
+-- | Marks the thread as finishing, after which no kill is sent.  A kill
+--   sent before is waited for in an interruptible 'readMVar' and caught.
+--   Another exception arriving meanwhile is rethrown after the kill.
+--   Under an uninterruptible mask the kill cannot arrive, so it is not
+--   waited for.
 finishing :: IORef Kill -> IO ()
 finishing ref = do
     old <- atomicModifyIORef' ref $ \k -> case k of
