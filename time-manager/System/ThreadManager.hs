@@ -187,10 +187,26 @@ instance Exception KilledByThreadManager where
     toException = E.asyncExceptionToException
     fromException = E.asyncExceptionFromException
 
--- | Runs an action with a new manager, and stops the manager when the
---   action ends, normally or with an exception.  The remaining threads
---   are killed immediately, and waited for for at most the given number
---   of microseconds.  Threads which have not ended by then are left.
+-- | Runs an action with a new t'ThreadManager', which is passed to the
+--   action.  When the action ends, normally or with an exception:
+--
+--   * the manager refuses new threads: even if a new thread has been
+--     spawned, it terminates immediately without running its code,
+--     though the cleanup given to 'forkManagedFinally' and the like
+--     still runs;
+--
+--   * the remaining threads are sent t'KilledByThreadManager';
+--
+--   * 'withThreadManager' waits for at most the given number of
+--     microseconds for them to finish their cleanups and end, and then
+--     returns.  Threads which have not ended by then are left.
+--
+--   The action forks the threads to be managed with the manager, e.g.:
+--
+-- > withThreadManager 1_000_000 $ \mgr ->
+-- >     forever $ do
+-- >         (sock, _) <- accept listenSock
+-- >         forkManagedFinally mgr "conn" (serve sock) (close sock)
 --
 --   To let threads end by themselves before they are killed, use
 --   'stopGracefullyAfter' inside the action.
