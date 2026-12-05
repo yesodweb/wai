@@ -224,30 +224,36 @@ withThreadManager cap action = do
         void $ waitUntilAllGoneFor mgr cap
         either E.throwIO return r
 
--- | Stopping the manager.
+-- | Runs an action, and stops the manager when the action ends,
+-- normally or with an exception:
 --
--- @
--- stopAfter threadManager action cleanup
--- @
+-- * the manager refuses new threads: even if a new thread has been
+--   spawned, it terminates immediately without running its code,
+--   though the cleanup given to 'forkManagedFinally' and the like
+--   still runs;
 --
--- The action is run in the scope of an exception handler that catches all
--- exceptions (including asynchronous ones); this allows the cleanup handler
--- to cleanup in all circumstances. If an exception is caught, it is rethrown
--- after the cleanup is complete.
+-- * the remaining threads are sent t'KilledByThreadManager';
 --
--- This tells the managed threads to stop; it does not wait for them to be
--- gone, and neither does the cleanup handler.  They are the manager\'s
--- until they end, so 'countManaged' goes on counting them -- which is what
--- a caller waits on with 'waitUntilAllGone' before it frees what those
--- threads were using.
+-- * the cleanup runs, given the exception the action ended with, if
+--   any.  The exception is then rethrown.
 --
--- A thread whose place is still being kept by 'reserveManaged' is not told
--- but refused when it arrives, and never runs.
+-- This does not wait for the threads to end.  They stay counted by
+-- 'countManaged' until they end, so a caller which frees what they use
+-- waits for them with 'waitUntilAllGone' first, e.g.:
 --
--- A thread which swallows the exception and never ends is therefore
--- counted for ever, and 'waitUntilAllGone' on such a manager never
--- returns.  Nothing here can make it end; a caller which cannot rule that
--- out should put its own timeout around the wait.
+-- > server db listenSock = do
+-- >     mgr <- newThreadManager
+-- >     stopAfter mgr (serve mgr) $ \_ -> do
+-- >         waitUntilAllGone mgr -- no thread uses db any more
+-- >         closeDB db
+-- >   where
+-- >     serve mgr = forever $ do
+-- >         (sock, _) <- accept listenSock
+-- >         forkManagedFinally mgr "conn" (handle db sock) (close sock)
+--
+-- A thread which catches t'KilledByThreadManager' and never ends is
+-- counted forever, and then 'waitUntilAllGone' never returns.  To wait
+-- for a limited time, use 'waitUntilAllGoneFor'.
 stopAfter :: ThreadManager -> IO a -> (Maybe SomeException -> IO ()) -> IO a
 stopAfter mgr action cleanup =
     stopAfterWithResult mgr action $ \mResult ->
