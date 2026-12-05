@@ -5,7 +5,8 @@
 -- | Timeout manager. Since @v0.3.0@, timeout manager is a wrapper of
 -- GHC System TimerManager, except on Windows, where it has a timer of
 -- its own: the one in @GHC.Event.Windows@ belongs to WinIO and never
--- runs under the I\/O manager which is still the default there.
+-- runs in a program not using WinIO, which has no I\/O manager.
+-- (GHC on Windows does not use WinIO by default.)
 --
 -- Some caveats of using this package:
 --
@@ -58,12 +59,14 @@ import Control.Concurrent (
     putMVar,
     readMVar,
  )
+import Control.Applicative ((<|>))
 import qualified Control.Exception as E
 import Control.Monad (unless, void, when)
 import Data.Bits (shiftR)
 import qualified Data.IORef as I
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Conc.Sync (labelThread)
 import System.IO.Unsafe (unsafePerformIO)
 import System.Mem.Weak (deRefWeak)
 import System.TimeManager.Internal
@@ -136,8 +139,10 @@ withHandle mgr onTimeout action
 -- | Registering a timeout action of killing this thread and
 --   unregister its handle when the body action is killed or finished.
 --
---   'TimeoutThread' never escapes: a kill decided on as the body ends is
---   waited for and caught here, rather than landing after this returns.
+--   'TimeoutThread' does not escape from this function, unless it is
+--   called with an uninterruptible mask: if the timer fires just as the
+--   body ends, the kill is waited for and caught here.  A 'TimeoutThread'
+--   of an enclosing 'withHandleKillThread' is not caught.
 withHandleKillThread :: Manager -> TimeoutAction -> (Handle -> IO ()) -> IO ()
 withHandleKillThread mgr onTimeout action
     | isNoManager mgr = action emptyHandle
@@ -147,26 +152,57 @@ withHandleKillThread mgr onTimeout action
         -- thread, to leave without being killed.
         claimed <- I.newIORef False
         delivered <- newEmptyMVar
+        -- Whether this timer's kill was sent, and whether it was taken
+        -- here: only that one is caught, once; one of an enclosing
+        -- 'withHandleKillThread' goes on to it.
+        fired <- I.newIORef False
+        swallowed <- I.newIORef False
         let tryClaim = I.atomicModifyIORef' claimed $ \b -> (True, not b)
             kill =
-                (deRefWeak wtid >>= mapM_ (`E.throwTo` TimeoutThread))
+                (labelKiller >> deRefWeak wtid >>= mapM_ (`E.throwTo` TimeoutThread))
                     `E.finally` putMVar delivered ()
             -- Neither the action nor the kill once the body has left.
             -- Forked: 'throwTo' blocks while this thread is masked, and the
             -- action runs on the system timer manager's thread.
             onTimeout' = do
                 won <- tryClaim
-                when won $ onTimeout `E.finally` void (forkIO kill)
+                when won $ do
+                    I.writeIORef fired True
+                    onTimeout `E.finally` void (forkIO kill)
+            ours = do
+                f <- I.readIORef fired
+                if f
+                    then I.atomicModifyIORef' swallowed $ \b -> (True, not b)
+                    else return False
+            -- Claimed before the cancel, which can be interrupted: the
+            -- timer then finds it claimed and does nothing.
             leave h = do
-                cancel h
                 won <- tryClaim
-                -- Lost: the kill is on its way.  It is taken here, where it
-                -- is caught.  'readMVar' is interruptible, so it arrives even
-                -- though this runs masked.
-                unless won $ readMVar delivered `E.catch` ignore
+                if won
+                    then cancel h
+                    else do
+                        -- Lost: the kill is on its way.  It is taken here,
+                        -- where it is caught.  'readMVar' is interruptible,
+                        -- so it arrives even though this runs masked; what
+                        -- else arrives meanwhile is held until it has, and
+                        -- thrown then.  Uninterruptibly masked, it could
+                        -- never arrive, and it is not waited for.
+                        st <- E.getMaskingState
+                        unless (st == E.MaskedUninterruptible) $
+                            awaitKill delivered Nothing
+            awaitKill dlv held = do
+                r <- E.try $ readMVar dlv
+                case r of
+                    Right () -> mapM_ E.throwIO held
+                    Left e
+                        | Just TimeoutThread <- E.fromException e -> do
+                            mine <- ours
+                            awaitKill dlv $ if mine then held else held <|> Just e
+                        | otherwise -> awaitKill dlv (held <|> Just (e :: E.SomeException))
+            ignore TimeoutThread = do
+                mine <- ours
+                unless mine $ E.throwIO TimeoutThread
         E.handle ignore $ E.bracket (register mgr onTimeout') leave action
-  where
-    ignore TimeoutThread = pure ()
 
 ----------------------------------------------------------------
 
@@ -483,7 +519,7 @@ registerKillThread m onTimeout = do
             mtid <- deRefWeak wtid
             case mtid of
                 Nothing -> pure ()
-                Just tid' -> void . forkIO $ E.throwTo tid' TimeoutThread
+                Just tid' -> void . forkIO $ labelKiller >> E.throwTo tid' TimeoutThread
 
 ----------------------------------------------------------------
 
@@ -504,3 +540,7 @@ withManager'
     -> IO a
 withManager' = withManager
 {-# DEPRECATED withManager' "This function is the same as 'withManager' since version 0.3.0" #-}
+
+-- | Naming a thread forked to deliver 'TimeoutThread'.
+labelKiller :: IO ()
+labelKiller = myThreadId >>= \t -> labelThread t "time-manager: timeout kill"

@@ -58,6 +58,11 @@
 -- The watchdog looks at the task at most once per a quarter of the
 -- timeout it is waiting out (capped at one second), so a timeout may fire
 -- up to that much late, never early.
+--
+-- A timeout is meant for a peer that is gone or does not send what it
+-- owes, not for one that is merely slow. Where the protocol has a ping,
+-- 'setTimeoutProbing' asks a quiet peer for a sign of life before giving
+-- up on it.
 module System.Watchdog (
     -- * A watchdog, and what it watches
     Watchdog,
@@ -71,6 +76,7 @@ module System.Watchdog (
     Action,
     ignore,
     setTimeout,
+    setTimeoutProbing,
     unlimited,
     abort,
     timedOut,
@@ -88,7 +94,7 @@ module System.Watchdog (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIOWithUnmask)
 import Control.Concurrent.STM
 import qualified Control.Exception as E
 import Control.Monad (void)
@@ -96,7 +102,9 @@ import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Conc.Sync (labelThread, myThreadId)
 
-#if !defined(mingw32_HOST_OS)
+#if defined(mingw32_HOST_OS)
+import qualified System.TimeManager.Windows as EV
+#else
 import qualified GHC.Event as EV
 #endif
 
@@ -123,7 +131,7 @@ class WatchdogFor a where
     --
     --   It runs on the watchdog's thread and must return at once: while
     --   it blocks nothing times out, and 'withWatchdog' cannot return.
-    --   An exception from it ends the supervision of the task.
+    --   A synchronous exception from it times the task out.
     decide :: Maybe (ContextFor a) -> ContextFor a -> IO Action
 
 -- | What the watchdog does with the timeout it is running.
@@ -131,6 +139,8 @@ data Action
     = Ignore
     | -- | In microseconds.
       SetTimeout !Word64
+    | -- | In microseconds, with the probe.
+      SetTimeoutProbing !Word64 (IO ())
     | Unlimited
     | Abort
     | TimedOut
@@ -141,9 +151,21 @@ ignore :: Action
 ignore = Ignore
 
 -- | Start the timeout again with this many microseconds. Zero times out
---   at once.
+--   at once.  A task which times out is given a quarter of the timeout,
+--   from a tenth of a second to a second, to finish by itself before the
+--   last resort.
 setTimeout :: Word64 -> Action
 setTimeout = SetTimeout
+
+-- | 'setTimeout', but asking the peer for a sign of life first: once
+--   half of it has passed with nothing recorded that restarts the
+--   timeout, the probe runs, once.
+--   A protocol sends a PING there, whose answer the task records, so a
+--   live peer never times out. The probe runs on the watchdog's thread
+--   and must return at once, as 'decide' must: enqueue the PING, say.
+--   A synchronous exception from it times the task out.
+setTimeoutProbing :: Word64 -> IO () -> Action
+setTimeoutProbing = SetTimeoutProbing
 
 -- | No limit. The task may take as long as it likes until the
 --   context changes again: an application is running, say.
@@ -154,7 +176,10 @@ unlimited = Unlimited
 abort :: Action
 abort = Abort
 
--- | Time out now. The same as @'setTimeout' 0@.
+-- | Time out now.  Unlike @'setTimeout' 0@, the time the task is then
+--   given to finish by itself follows the last timeout set: a quarter of
+--   it, from a tenth of a second to a second, or a second if there was
+--   none.
 timedOut :: Action
 timedOut = TimedOut
 
@@ -226,10 +251,11 @@ decided wd = do
 --   watchdog.
 --
 --   This watchdog stops: its thread ends, 'timedOutSTM' never succeeds
---   again, and the last resort given to 'withWatchdog' does not run --
---   not even if it had decided a moment before, because that decision
---   was about a task this watchdog no longer watches. 'update'ing
---   afterwards does nothing.
+--   again, and the last resort given to 'withWatchdog' is not started
+--   from here on, because a decision about a task this watchdog no longer
+--   watches is no use.  One already started may still land, inside
+--   'withWatchdog', which waits for it.  'update'ing afterwards does
+--   nothing.
 --
 --   There is no way back. Once a task is handed over, it's done.
 handOver :: Watchdog a -> IO ()
@@ -244,33 +270,68 @@ data Event = Stop | Changed | Expired
 --
 --   If the task has not finished by itself a while after it timed
 --   out, the second argument is run as the last resort, typically
---   throwing an exception to the thread running the body.
+--   throwing an exception to the thread running the body.  One under way
+--   as the body ends is waited for here, and what it throws is thrown
+--   from here, even after a body which returned, unless this is called
+--   uninterruptibly masked: then it is not waited for.
 withWatchdog :: WatchdogFor a => Watchdog a -> IO () -> IO b -> IO b
-withWatchdog wd lastResort body = do
+withWatchdog wd lastResort body = E.mask $ \restore -> do
     done <- newTVarIO False
     finished <- newTVarIO False
-    void $ forkIO $ do
+    void $ forkIOWithUnmask $ \unmask -> do
         myThreadId >>= \me -> labelThread me "watchdog"
-        watchdog wd lastResort done
+        unmask (watchdog wd lastResort done)
             `E.finally` atomically (writeTVar finished True)
-    body `E.finally` do
+    restore body `E.finally` do
         atomically $ writeTVar done True
-        -- The last resort may be on its way.
-        atomically $ readTVar finished >>= check
+        -- The last resort may be on its way: it lands in this wait, which
+        -- is interruptible for it.  Whatever arrives meanwhile is held
+        -- until the watchdog has finished, and the first thrown then.
+        awaiting finished Nothing
+
+-- | Waiting for the watchdog thread to finish, holding what arrives.
+--   Uninterruptibly masked, a last resort throwing to this thread could
+--   never arrive, and the watchdog is not waited for.
+awaiting :: TVar Bool -> Maybe E.SomeException -> IO ()
+awaiting finished held = do
+    st <- E.getMaskingState
+    if st == E.MaskedUninterruptible
+        then mapM_ E.throwIO held
+        else do
+            r <- E.try $ atomically $ readTVar finished >>= check
+            case r of
+                Right () -> mapM_ E.throwIO held
+                Left e -> awaiting finished (held <|> Just e)
 
 watchdog :: WatchdogFor a => Watchdog a -> IO () -> TVar Bool -> IO ()
 watchdog wd lastResort done = do
     Recorded n curr <- readTVarIO $ wdRecorded wd
-    action <- decide Nothing curr
-    loop n curr action Nothing Nothing
+    action <- deciding Nothing curr
+    loop n curr action Nothing Nothing Nothing
   where
+    -- A 'decide' or a probe which fails times the task out, rather than
+    -- ending the supervision unseen.
+    deciding mprev curr = decide mprev curr `E.catch` failed TimedOut
+    failed :: x -> E.SomeException -> IO x
+    failed x e = case E.fromException e of
+        Just (E.SomeAsyncException _) -> E.throwIO e
+        Nothing -> return x
+
     -- Applying what 'decide' answered, then waiting for what happens next.
-    loop _ _ Abort _ _ = handOver wd
-    loop n prev action budget0 deadline0 = do
-        (budget, deadline) <- apply action budget0 deadline0
-        ev <- waitFor (Just n) =<< remaining deadline
+    loop _ _ Abort _ _ _ = handOver wd
+    -- Not waited for: a change winning that wait would put it off.
+    loop _ _ TimedOut budget _ _ = expire budget
+    loop n prev action budget0 deadline0 probe0 = do
+        (budget, deadline, probe) <- apply action budget0 deadline0 probe0
+        wait n prev budget deadline probe
+
+    -- Waiting for the task to move, or the time to come: the probe's if
+    -- one is due, which comes before the deadline, or the deadline's.
+    wait n prev budget deadline probe = do
+        ev <- waitFor (Just n) =<< remaining (maybe deadline (Just . fst) probe)
         case ev of
             Stop -> return ()
+            Expired -> fire n prev budget deadline probe
             Changed -> do
                 -- However busy the task is, look at it once per
                 -- interval at most: recording costs a write to a 'TVar'
@@ -282,26 +343,50 @@ watchdog wd lastResort done = do
                     Stop -> return ()
                     _ -> do
                         Recorded n' curr <- readTVarIO $ wdRecorded wd
-                        action' <- decide (Just prev) curr
-                        loop n' curr action' budget deadline
-            Expired -> do
-                atomically $ writeTVar (wdTimedOut wd) True
-                -- The same interval is how long the task is given
-                -- to finish by itself before it is given up on, whatever it
-                -- does meanwhile.
-                quiet <- waitFor Nothing $ Just $ interval budget
-                case quiet of
-                    Stop -> return ()
-                    _ -> lastResort
+                        action' <- deciding (Just prev) curr
+                        -- A change which does not count, once the time
+                        -- has come, is no reason to wait again.
+                        late <- passed $ maybe deadline (Just . fst) probe
+                        case action' of
+                            Ignore | late -> fire n' curr budget deadline probe
+                            _ -> loop n' curr action' budget deadline probe
 
-    apply action budget deadline = do
+    -- The time has come: the probe's if one is due, or the deadline's.
+    fire n prev budget deadline (Just (_, run)) = do
+        ok <- (True <$ run) `E.catch` failed False
+        if ok
+            then wait n prev budget deadline Nothing
+            else expire budget
+    fire _ _ budget _ Nothing = expire budget
+
+    expire budget = do
+        atomically $ writeTVar (wdTimedOut wd) True
+        -- The same interval is how long the task is given
+        -- to finish by itself before it is given up on, whatever it
+        -- does meanwhile: a tenth of a second at least, or a zero
+        -- or tiny timeout would leave it next to none.
+        quiet <- waitFor Nothing $ Just $ max 100_000 $ interval budget
+        case quiet of
+            Stop -> return ()
+            _ -> lastResort
+
+    passed Nothing = return False
+    passed (Just d) = (>= d) <$> getNow
+
+    apply action budget deadline probe = do
         now <- getNow
         return $ case action of
-            Ignore -> (budget, deadline)
-            Unlimited -> (budget, Nothing)
-            SetTimeout us -> (Just us, Just $ now + us * 1000)
-            TimedOut -> (budget, Just now)
-            Abort -> (budget, deadline)
+            Ignore -> (budget, deadline, probe)
+            Unlimited -> (budget, Nothing, Nothing)
+            SetTimeout us -> (Just us, Just $ now + ns us, Nothing)
+            SetTimeoutProbing us run ->
+                (Just us, Just $ now + ns us, Just (now + ns us `div` 2, run))
+            TimedOut -> (budget, Just now, Nothing)
+            Abort -> (budget, deadline, probe)
+
+    -- Microseconds in nanoseconds, kept from wrapping around.
+    ns :: Word64 -> Word64
+    ns us = min us (maxBound `div` 4000) * 1000
 
     -- A quarter of what is being waited out, capped at one second, and
     -- one second when nothing is.  In microseconds.
@@ -354,16 +439,14 @@ toMicros ns = fromIntegral $ max 1 $ min cap $ ns `div` 1000
 --   passed. The timer is cancelled when the body finishes.
 withTimer :: Maybe Int -> (STM () -> IO a) -> IO a
 withTimer Nothing body = body retry
-#if defined(mingw32_HOST_OS)
-withTimer (Just t) body = do
-    var <- registerDelay t
-    body (readTVar var >>= check)
-#else
 withTimer (Just t) body = do
     var <- newTVarIO False
+#if defined(mingw32_HOST_OS)
+    mgr <- EV.getSystemManager
+#else
     mgr <- EV.getSystemTimerManager
+#endif
     E.bracket
         (EV.registerTimeout mgr t $ atomically $ writeTVar var True)
         (EV.unregisterTimeout mgr)
         $ \_ -> body (readTVar var >>= check)
-#endif

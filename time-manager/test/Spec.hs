@@ -1,7 +1,10 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE NoMonoLocalBinds #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 module Main where
@@ -17,6 +20,8 @@ import qualified GHC.Event as EV
 import Control.Concurrent (
     MVar,
     forkIO,
+    killThread,
+    myThreadId,
     newEmptyMVar,
     putMVar,
     takeMVar,
@@ -24,10 +29,12 @@ import Control.Concurrent (
     tryPutMVar,
     yield,
  )
-import Control.Concurrent.STM (atomically)
+import Control.Concurrent.STM (atomically, newTVarIO, readTVar, writeTVar)
+import qualified Control.Concurrent.STM as STM
 import Control.Exception (AssertionFailed (..), finally, throwIO)
 import qualified Control.Exception as E
 import Control.Monad (forM_, unless, void, when)
+import Data.Maybe (isJust, isNothing)
 import Data.IORef as I (
     IORef,
     atomicModifyIORef',
@@ -48,33 +55,76 @@ import System.ThreadManager (
     forkManagedTimeout,
     forkManagedTimeoutFinally,
     forkManagedUnmaskFinally,
+    forkManagedResult,
+    ManagedThreadKilled (..),
+    StoppedByThreadManager (..),
+    managedThreadId,
     newThreadManager,
+    pollManagedSTM,
     reserveManaged,
     stopAfter,
+    stopGracefullyAfter,
     takeReservation,
+    withThreadManager,
+    waitManaged,
+    waitManagedSTM,
+    waitStoppingSTM,
     waitUntilAllGone,
+    waitUntilAllGoneFor,
  )
 import System.TimeManager
 import System.TimeManager.Internal
+import System.Watchdog (
+    WatchdogFor (..),
+    newWatchdog,
+    setTimeoutProbing,
+    timedOutSTM,
+    update,
+    withWatchdog,
+ )
 import qualified System.Timeout as Timeout
+import qualified System.Watchdog as W
 import Test.HUnit (assertBool)
 
 main :: IO ()
 main = hspec $ do
+    describe "Watchdog, probing" $ do
+        it "keeps a task whose peer answers the probe" $ do
+            (r, probes) <- probing True
+            r `shouldBe` Nothing
+            probes `shouldSatisfy` (>= 2)
+        it "times out a task whose probe fails" $ do
+            wd <- newWatchdog $ Probed $ throwIO $ userError "probe"
+            r <- withWatchdog wd (return ()) $
+                Timeout.timeout 1_000_000 $ atomically $ timedOutSTM wd
+            r `shouldBe` Just ()
+
+        it "times out a task whose peer does not answer, after one probe" $ do
+            (r, probes) <- probing False
+            r `shouldBe` Just ()
+            probes `shouldBe` 1
+    describe "Watchdog, busy" $
+        it "times out a task whose changes do not count, however many" $ do
+            wd <- newWatchdog Busy
+            busy <- forkIO $ forever' $ update id wd
+            r <-
+                withWatchdog wd (return ()) (Timeout.timeout 2_000_000 $ atomically $ timedOutSTM wd)
+                    `finally` killThread busy
+            r `shouldBe` Just ()
     describe "ThreadManager, once stopped" $ do
         -- 'setup' refuses to record a thread forked before the stop and
-        -- scheduled after it, by throwing.  That must not escape the fork,
-        -- and must not take the cleanup with it.
+        -- scheduled after it.  That must not escape the fork, and must not
+        -- take the cleanup with it.
         it "does not let forkManagedTimeout's refusal escape the fork" $ do
             tm <- newThreadManager
             stopAfter tm (return ()) $ \_ -> return ()
             ran <- freshRef
             escaped <- freshRef
-            before <- getUncaughtExceptionHandler
+            handler0 <- getUncaughtExceptionHandler
             setUncaughtExceptionHandler $ \_ -> I.writeIORef escaped True
             forkManagedTimeout tm defaultManager "probe" $ \_ -> I.writeIORef ran True
             threadDelay 200_000
-            setUncaughtExceptionHandler before
+            setUncaughtExceptionHandler handler0
             ran `refShouldBe` False
             escaped `refShouldBe` False
 
@@ -95,6 +145,155 @@ main = hspec $ do
 
         itLetsTheExceptionOutOf "forkManagedUnmaskFinally" $
             \tm label io -> forkManagedUnmaskFinally tm label (\unmask -> unmask io)
+
+    describe "ThreadManager, threads with a result" $ do
+        it "keeps what the thread returned" $ do
+            tm <- newThreadManager
+            m <- forkManagedResult tm "probe" $ return (42 :: Int)
+            r <- atomically $ waitManagedSTM m
+            either (const Nothing) Just r `shouldBe` Just 42
+            waitUntilAllGoneFor tm 1_000_000 `shouldReturn` True
+
+        it "keeps what the thread threw, and does not throw it on" $ do
+            tm <- newThreadManager
+            m <- forkManagedResult tm "probe" $ throwIO (userError "boom") >> return ()
+            r <- atomically $ waitManagedSTM m
+            either (\e -> show e) (const "") r `shouldBe` show (userError "boom")
+
+        it "gives up waiting for a thread which swallows the kill, after the cap" $ do
+            t0 <- getMonotonicTimeNSec
+            withThreadManager 200_000 $ \tm ->
+                void $ forkManagedResult tm "probe" $
+                    E.uninterruptibleMask_ (threadDelay 2_000_000)
+            t1 <- getMonotonicTimeNSec
+            (t1 - t0) `shouldSatisfy` (< 1_500_000_000)
+
+        it "is stopped with the scope of withThreadManager" $ do
+            m <- withThreadManager 1_000_000 $ \tm -> forkManagedResult tm "probe" $ threadDelay 10_000_000
+            -- Killed and waited for by then.
+            r <- atomically $ pollManagedSTM m
+            fmap (either (isJust . (E.fromException :: E.SomeException -> Maybe StoppedByThreadManager)) (const False)) r
+                `shouldBe` Just True
+
+        it "hands its waiter someone else's kill as a synchronous exception" $ do
+            tm <- newThreadManager
+            m <- forkManagedResult tm "probe" $ threadDelay 10_000_000
+            threadDelay 50_000
+            killThread $ managedThreadId m
+            r <- E.try $ waitManaged m
+            case r of
+                Left e
+                    | Just (ManagedThreadKilled k) <- E.fromException e ->
+                        E.fromException k `shouldBe` Just E.ThreadKilled
+                _ -> expectationFailure "not handed as ManagedThreadKilled"
+            waitUntilAllGoneFor tm 1_000_000 `shouldReturn` True
+
+        -- The waiter was not killed, so it is not handed the kill as one.
+        it "does not hand its waiter the kill of the manager's" $ do
+            tm <- newThreadManager
+            m <- forkManagedResult tm "probe" $ threadDelay 10_000_000
+            threadDelay 50_000
+            stopAfter tm (return ()) $ \_ -> return ()
+            r <- E.try $ waitManaged m
+            case r of
+                Left e -> isAsyncException' e `shouldBe` False
+                Right () -> expectationFailure "returned"
+
+        it "runs the thread in the caller's masking state" $ do
+            tm <- newThreadManager
+            m0 <- forkManagedResult tm "probe" E.getMaskingState
+            m1 <- E.mask_ $ forkManagedResult tm "probe" E.getMaskingState
+            r0 <- atomically $ waitManagedSTM m0
+            r1 <- atomically $ waitManagedSTM m1
+            either (const Nothing) Just r0 `shouldBe` Just E.Unmasked
+            either (const Nothing) Just r1 `shouldBe` Just E.MaskedInterruptible
+
+        it "tells the thread it runs on" $ do
+            tm <- newThreadManager
+            var <- newEmptyMVar
+            m <- forkManagedResult tm "probe" $ myThreadId >>= putMVar var
+            takeMVar var `shouldReturn` managedThreadId m
+
+        it "tells nothing before the thread has ended" $ do
+            tm <- newThreadManager
+            go <- newEmptyMVar
+            m <- forkManagedResult tm "probe" $ takeMVar go
+            atomically (isNothing <$> pollManagedSTM m) `shouldReturn` True
+            putMVar go ()
+            r <- atomically $ waitManagedSTM m
+            either (const False) (const True) r `shouldBe` True
+
+        it "ends with the kill of the manager stopping" $ do
+            tm <- newThreadManager
+            m <- forkManagedResult tm "probe" $ threadDelay 10_000_000
+            threadDelay 50_000
+            stopAfter tm (return ()) $ \_ -> return ()
+            r <- Timeout.timeout 1_000_000 $ atomically $ waitManagedSTM m
+            fmap (either (isJust . (E.fromException :: E.SomeException -> Maybe StoppedByThreadManager)) (const False)) r
+                `shouldBe` Just True
+
+        it "ends a thread the stopped manager does not run" $ do
+            tm <- newThreadManager
+            stopAfter tm (return ()) $ \_ -> return ()
+            m <- forkManagedResult tm "probe" $ return ()
+            r <- Timeout.timeout 1_000_000 $ atomically $ waitManagedSTM m
+            fmap (either (isJust . (E.fromException :: E.SomeException -> Maybe StoppedByThreadManager)) (const False)) r
+                `shouldBe` Just True
+
+    describe "ThreadManager, stopped with a grace" $ do
+        it "lets a thread waiting for the stop end by itself" $ do
+            tm <- newThreadManager
+            ended <- newEmptyMVar
+            forkManaged tm "probe" $
+                (atomically (waitStoppingSTM tm) >> putMVar ended "itself")
+                    `E.catch` \(E.SomeException e) -> putMVar ended (show e)
+            threadDelay 50_000
+            stopGracefullyAfter tm 1_000_000 (return ()) $ \_ -> return ()
+            takeMVar ended `shouldReturn` "itself"
+            atomically (countManaged tm) `shouldReturn` 0
+
+        it "kills a thread which does not end within the grace" $ do
+            tm <- newThreadManager
+            forkManaged tm "probe" $ threadDelay 10_000_000
+            threadDelay 50_000
+            t0 <- getMonotonicTimeNSec
+            stopGracefullyAfter tm 200_000 (return ()) $ \_ -> return ()
+            t1 <- getMonotonicTimeNSec
+            (t1 - t0) `shouldSatisfy` (>= 150_000_000)
+            waitUntilAllGoneFor tm 1_000_000 `shouldReturn` True
+
+        it "runs the cleanup and rethrows when the action throws" $ do
+            tm <- newThreadManager
+            cleaned <- newEmptyMVar
+            r <-
+                E.try $
+                    stopGracefullyAfter tm 100_000 (throwIO $ userError "action") $
+                        putMVar cleaned . fmap show
+            either (\(E.SomeException _) -> True) (const False) r `shouldBe` True
+            takeMVar cleaned `shouldReturn` Just (show $ userError "action")
+
+        it "is ended by an exception in the grace, killing and cleaning up first" $ do
+            tm <- newThreadManager
+            started <- newEmptyMVar
+            forkManaged tm "probe" $ putMVar started () >> threadDelay 10_000_000
+            takeMVar started
+            cleaned <- newEmptyMVar
+            stopping <- newEmptyMVar
+            stopper <- forkIO $ do
+                r <- E.try $ stopGracefullyAfter tm 10_000_000 (return ()) $ \_ -> putMVar cleaned ()
+                putMVar stopping (either (\e -> show (e :: E.SomeException)) (const "returned") r)
+            threadDelay 100_000
+            -- Not held off until the grace is over.
+            Timeout.timeout 1_000_000 (killThread stopper) `shouldReturn` Just ()
+            Timeout.timeout 1_000_000 (takeMVar stopping) `shouldReturn` Just (show E.ThreadKilled)
+            takeMVar cleaned `shouldReturn` ()
+            waitUntilAllGoneFor tm 1_000_000 `shouldReturn` True
+
+        it "says when the threads are not gone in time" $ do
+            tm <- newThreadManager
+            forkManaged tm "probe" $ threadDelay 10_000_000
+            waitUntilAllGoneFor tm 100_000 `shouldReturn` False
+            stopAfter tm (return ()) $ \_ -> return ()
 
     describe "ThreadManager" $ do
         it "fails loudly when a reservation is taken by another manager" $ do
@@ -136,6 +335,77 @@ main = hspec $ do
             threadDelay 50_000
             atomically (countManaged tm) `shouldReturn` 1
             waitUntilAllGone tm
+            ref `refShouldBe` True
+
+        it "stops at once, a thread which cannot take the kill notwithstanding" $ do
+            tm <- newThreadManager
+            ready <- newEmptyMVar
+            release <- newEmptyMVar
+            forkManaged tm "masked" $
+                E.uninterruptibleMask_ $ putMVar ready () >> takeMVar release
+            takeMVar ready
+            m <- forkManagedResult tm "probe" $ threadDelay 10_000_000
+            t0 <- getMonotonicTimeNSec
+            stopAfter tm (return ()) $ \_ -> return ()
+            t1 <- getMonotonicTimeNSec
+            (t1 - t0) `shouldSatisfy` (< 500_000_000)
+            r <- atomically $ waitManagedSTM m
+            either (isJust . (E.fromException :: E.SomeException -> Maybe StoppedByThreadManager)) (const False) r
+                `shouldBe` True
+            putMVar release ()
+
+        it "does not cut a cleanup short with its kill" $ do
+            tm <- newThreadManager
+            entered <- newEmptyMVar
+            ref <- freshRef
+            forkManagedFinally tm "probe" (return ()) $ do
+                putMVar entered ()
+                threadDelay 200_000
+                I.writeIORef ref True
+            takeMVar entered
+            stopAfter tm (return ()) $ \_ -> return ()
+            waitUntilAllGone tm
+            ref `refShouldBe` True
+
+        it "runs the cleanup of a thread which took the kill only as it ended" $ do
+            tm <- newThreadManager
+            ready <- newEmptyMVar
+            gate <- newEmptyMVar
+            ref <- freshRef
+            forkManagedFinally
+                tm
+                "masked"
+                (E.uninterruptibleMask_ $ putMVar ready () >> takeMVar gate)
+                (I.writeIORef ref True)
+            takeMVar ready
+            stopAfter tm (return ()) $ \_ -> return ()
+            putMVar gate ()
+            waitUntilAllGoneFor tm 1_000_000 `shouldReturn` True
+            ref `refShouldBe` True
+
+        it "does not kill again a thread a stop inside has killed" $ do
+            ref <- freshRef
+            withThreadManager 2_000_000 $ \outer ->
+                stopGracefullyAfter outer 50_000 (do
+                    forkManaged outer "probe" $
+                        threadDelay 10_000_000
+                            `finally` (threadDelay 300_000 >> I.writeIORef ref True)
+                    threadDelay 50_000) $ \_ -> return ()
+            ref `refShouldBe` True
+
+        it "does not cut the cleanup of a thread its timeout has killed" $ do
+            tm <- newThreadManager
+            m <- initialize 10_000
+            unwinding <- newEmptyMVar
+            ref <- freshRef
+            forkManagedTimeout tm m "probe" $ \_ ->
+                threadDelay 10_000_000 `finally` do
+                    putMVar unwinding ()
+                    threadDelay 300_000
+                    I.writeIORef ref True
+            takeMVar unwinding
+            stopAfter tm (return ()) $ \_ -> return ()
+            waitUntilAllGoneFor tm 2_000_000 `shouldReturn` True
             ref `refShouldBe` True
 
         -- A thread timed out while it cannot take the kill must not hold up
@@ -225,6 +495,18 @@ main = hspec $ do
                     Left TimeoutThread -> I.atomicModifyIORef' escaped $ \n -> (n + 1, ())
                     Right () -> pure ()
             I.readIORef escaped `shouldReturn` 0
+
+        -- Nested, each catches only its own timer's kill.
+        it "withHandleKillThread: an inner one lets the outer one's kill through" $ do
+            outer <- initialize 50_000
+            inner <- initialize 1_000_000
+            reached <- freshRef
+            withHandleKillThread outer (return ()) $ \_ -> do
+                withHandleKillThread inner (return ()) $ \_ ->
+                    threadDelay 2_000_000
+                -- Reached only if the inner one swallowed the outer kill.
+                I.writeIORef reached True
+            reached `refShouldBe` False
 
         -- Likewise, the timeout action must not run once
         -- 'withHandleKillThread' has returned.
@@ -399,11 +681,11 @@ itLetsTheExceptionOutOf name fork =
         tm <- newThreadManager
         escaped <- newEmptyMVar
         cleaned <- freshRef
-        before <- getUncaughtExceptionHandler
+        handler0 <- getUncaughtExceptionHandler
         setUncaughtExceptionHandler $ \_ -> void $ tryPutMVar escaped ()
         fork tm "probe" (throwIO $ userError "probe") (I.writeIORef cleaned True)
         out <- ranWithin 500_000 escaped
-        setUncaughtExceptionHandler before
+        setUncaughtExceptionHandler handler0
         out `shouldBe` True
         cleaned `refShouldBe` True
 
@@ -434,3 +716,42 @@ oldResume h | isEmptyHandle h = return ()
 oldResume Handle{..} = do
     key <- EV.registerTimeout handleTimerManager handleTimeout handleAction
     I.writeIORef handleState $ Active key
+
+----------------------------------------------------------------
+
+data Busy
+
+instance WatchdogFor Busy where
+    data ContextFor Busy = Busy
+    decide Nothing _ = return $ W.setTimeout 200_000
+    decide (Just _) _ = return W.ignore
+
+data Probed
+
+instance WatchdogFor Probed where
+    data ContextFor Probed = Probed (IO ())
+    decide _ (Probed probe) = return $ setTimeoutProbing 200_000 probe
+
+-- | Watching a task for a second, with a timeout of 0.2 seconds whose
+--   probe a peer answers, or not: whether it timed out, and how many
+--   probes were sent.
+probing :: Bool -> IO (Maybe (), Int)
+probing answers = do
+    probes <- newIORef (0 :: Int)
+    pinged <- newTVarIO False
+    let probe = do
+            atomicModifyIORef' probes $ \n -> (n + 1, ())
+            atomically $ writeTVar pinged True
+    wd <- newWatchdog $ Probed probe
+    when answers $ void $ forkIO $ forever' $ do
+        atomically $ readTVar pinged >>= STM.check >> writeTVar pinged False
+        update id wd
+    r <- withWatchdog wd (return ()) $
+        Timeout.timeout 1_000_000 $ atomically $ timedOutSTM wd
+    (,) r <$> readIORef probes
+
+isAsyncException' :: E.SomeException -> Bool
+isAsyncException' e = isJust (E.fromException e :: Maybe E.SomeAsyncException)
+
+forever' :: IO () -> IO ()
+forever' io = io >> forever' io
