@@ -82,7 +82,9 @@ import qualified System.TimeManager as T
 
 ----------------------------------------------------------------
 
--- | Manager to own threads.
+-- | A record of the threads forked with it, so that they can be stopped
+--   together.  It is not a thread itself: its functions run in the
+--   threads which call them.
 data ThreadManager = ThreadManager
     { managedThreads :: TVar ManagedThreads
     , reservedPlaces :: TVar Int
