@@ -4,11 +4,11 @@
 -- | A timer for Windows which does not depend on the I\/O manager.
 --
 --   @GHC.Event.Windows@ is WinIO's manager, so a timeout registered with
---   it is never run in a program not using WinIO (the default), which has
---   no I\/O manager.  This does the same job with one thread per timeout,
---   which works either way.  With @-threaded@ it waits in STM, and a
---   cancel tells it; without, 'registerDelay' is missing, so it sleeps
---   and a cancel kills it.
+--   it is never run in a program not using WinIO, which has no I\/O
+--   manager.  (GHC on Windows does not use WinIO by default.)  This does
+--   the same job with one thread per timeout, which works either way.
+--   With @-threaded@ it waits in STM, and a cancel tells it; without,
+--   'registerDelay' is missing, so it sleeps and a cancel kills it.
 module System.TimeManager.Windows (
     Manager,
     TimeoutKey,

@@ -5,8 +5,8 @@
 -- | Timeout manager. Since @v0.3.0@, timeout manager is a wrapper of
 -- GHC System TimerManager, except on Windows, where it has a timer of
 -- its own: the one in @GHC.Event.Windows@ belongs to WinIO and never
--- runs in a program not using WinIO (the default), which has no I\/O
--- manager.
+-- runs in a program not using WinIO, which has no I\/O manager.
+-- (GHC on Windows does not use WinIO by default.)
 --
 -- Some caveats of using this package:
 --
@@ -139,10 +139,10 @@ withHandle mgr onTimeout action
 -- | Registering a timeout action of killing this thread and
 --   unregister its handle when the body action is killed or finished.
 --
---   'TimeoutThread' never escapes, unless this is called uninterruptibly
---   masked: a kill decided on as the body ends is waited for and caught
---   here, rather than landing after this returns.  Only this timer's kill
---   is caught: an enclosing one's goes on to it.
+--   'TimeoutThread' does not escape from this function, unless it is
+--   called with an uninterruptible mask: if the timer fires just as the
+--   body ends, the kill is waited for and caught here.  A 'TimeoutThread'
+--   of an enclosing 'withHandleKillThread' is not caught.
 withHandleKillThread :: Manager -> TimeoutAction -> (Handle -> IO ()) -> IO ()
 withHandleKillThread mgr onTimeout action
     | isNoManager mgr = action emptyHandle
