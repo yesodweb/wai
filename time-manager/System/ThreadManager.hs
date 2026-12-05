@@ -667,33 +667,20 @@ setup ThreadManager{..} = do
                 modifyTVar' managedThreads $ Map.insert n ent
                 return $ Just (n, ent)
 
--- | Killing a thread, for its timeout or a stop, if it is alive: one
---   killed already, or finishing, is left be.
+-- | Kills a thread, for its timeout or a stop, unless it is already being
+--   killed or finishing.  The exception is thrown from a new thread, since
+--   'throwTo' blocks until the target receives it.
 killWith :: Weak ThreadId -> IORef Kill -> KilledByThreadManager -> IO ()
-killWith wtid ref e = do
-    k <- readIORef ref
-    case k of
-        Alive -> do
-            won <- killAlive wtid ref e
-            -- Lost to the other kill or to the thread's end: looked at again.
-            unless won $ killWith wtid ref e
-        _ -> return ()
-
--- | Killing a thread which is still alive, from a thread of its own:
---   'throwTo' blocks until the target takes the exception, and the killer
---   is not to wait for it.  'False' if it was not alive any more.
-killAlive :: Weak ThreadId -> IORef Kill -> KilledByThreadManager -> IO Bool
-killAlive wtid ref e = E.mask_ $ do
+killWith wtid ref e = E.mask_ $ do
     done <- newEmptyMVar
-    won <- atomicModifyIORef' ref $ \k -> case k of
+    alive <- atomicModifyIORef' ref $ \k -> case k of
         Alive -> (Killing done, True)
         _ -> (k, False)
-    when won $
+    when alive $
         void $
             forkIO $
                 (labelMe "time-manager: kill" >> deRefWeak wtid >>= mapM_ (`E.throwTo` e))
                     `E.finally` putMVar done ()
-    return won
 
 clear
     :: ThreadManager
