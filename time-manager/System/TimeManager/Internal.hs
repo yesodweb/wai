@@ -104,14 +104,7 @@ withNonEmptyHandle :: Handle -> IO () -> IO ()
 withNonEmptyHandle h act =
     if isEmptyHandle h then pure () else act
 
-#if defined(mingw32_HOST_OS)
-type TimerManager = EV.Manager
-
-getTimerManager :: IO TimerManager
-getTimerManager = EV.getSystemManager
-#else
 type TimerManager = EV.TimerManager
 
 getTimerManager :: IO TimerManager
 getTimerManager = EV.getSystemTimerManager
-#endif

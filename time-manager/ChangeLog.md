@@ -26,13 +26,36 @@
   manager, which held up every timer in the process while the thread
   could not take the exception.
   [#1171](https://github.com/yesodweb/wai/pull/1171)
+* `System.ThreadManager`: managed threads can be stopped gracefully and
+  waited for.
+  * `stopGracefullyAfter` gives the threads time to end by themselves
+    before they are killed. They learn of the stop from `waitStoppingSTM`.
+  * `withThreadManager` stops the manager when its scope ends.
+  * `forkManagedResult` forks a thread whose result can be waited for,
+    like `async`.
+  * `waitUntilAllGoneFor` waits with a time limit.
+  * A thread is killed at most once, and not after its cleanup has
+    started.
+  [#1181](https://github.com/yesodweb/wai/pull/1181)
+* `System.Watchdog`: `setTimeoutProbing` pings a quiet peer halfway
+  through the timeout, so that a live peer does not time out. A task
+  times out when its time has passed, even if it keeps recording changes
+  which do not count.
+  [#1181](https://github.com/yesodweb/wai/pull/1181)
+* `System.TimeManager`: `withHandleKillThread` catches only the kill of
+  its own timer, so a nested one no longer swallows the outer kill.
+  [#1181](https://github.com/yesodweb/wai/pull/1181)
+* Windows: a cancelled timer is woken through STM instead of being
+  killed, with `-threaded`.
+  [#1181](https://github.com/yesodweb/wai/pull/1181)
 
 ## 0.5.2
 
-* A timeout now fires on Windows under the old I/O manager, which is
-  still the default there. The timer was `GHC.Event.Windows`, WinIO's
-  own, so nothing ran the action unless the program used WinIO: warp
-  timed no connection out, and neither did anything else on top.
+* A timeout now fires on Windows in a program not using WinIO, which
+  has no I/O manager. (GHC on Windows does not use WinIO by default.)
+  The timer was `GHC.Event.Windows`, WinIO's own, so nothing ran the
+  action unless the program used WinIO: warp timed no connection out,
+  and neither did anything else on top.
   [#1139](https://github.com/yesodweb/wai/issues/1139)
 * `tickle` extends a timeout by microseconds on Windows as it does
   everywhere else.  It floored the value to a whole second there, which
@@ -70,10 +93,11 @@
 
 ## 0.4.2 [BACKPORTED FIX]
 
-* A timeout now fires on Windows under the old I/O manager, which is
-  still the default there. The timer was `GHC.Event.Windows`, WinIO's
-  own, so nothing ran the action unless the program used WinIO: warp
-  timed no connection out, and neither did anything else on top.
+* A timeout now fires on Windows in a program not using WinIO, which
+  has no I/O manager. (GHC on Windows does not use WinIO by default.)
+  The timer was `GHC.Event.Windows`, WinIO's own, so nothing ran the
+  action unless the program used WinIO: warp timed no connection out,
+  and neither did anything else on top.
   [#1139](https://github.com/yesodweb/wai/issues/1139)
 * `tickle` extends a timeout by microseconds on Windows as it does
   everywhere else. It floored the value to a whole second before, which
