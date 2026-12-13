@@ -57,15 +57,16 @@ data Draining = Draining
     { drainingVar :: TVar Bool
     , activeVar :: TVar Int
     , stopVar :: TVar (Maybe (IO ()))
-    -- ^ What stops the server, once a stop is asked for.
+    -- ^ The action stopping the QUIC server, set when a stop is asked for.
     }
 
 newDraining :: IO Draining
 newDraining = Draining <$> newTVarIO False <*> newTVarIO 0 <*> newTVarIO Nothing
 
--- | Running the server with a thread which stops it once a stop is asked
---   for and the HTTP/3 connections are gone, or the graceful timeout has
---   passed.  The thread ends with the server, by itself.
+-- | Runs the server together with a draining thread.  After a stop is
+-- asked for, the draining thread stops the server when no HTTP/3
+-- connection is left or when 'settingsGracefulShutdownTimeout' passes.
+-- The draining thread ends when the server ends.
 drainingBy :: Settings -> Draining -> IO a -> IO a
 drainingBy settings drn server = do
     mgr <- T.newThreadManager
@@ -79,17 +80,25 @@ drainingBy settings drn server = do
                     late <- case settingsGracefulShutdownTimeout settings of
                         Nothing -> newTVarIO False
                         Just sec -> registerDelay $ toMicros sec
-                    -- A server ended some other way has nothing left to stop.
+                    -- A server which has already ended needs no stop.
                     gone <-
                         atomically $
                             (False <$ (readTVar (activeVar drn) >>= check . (== 0)))
                                 `orElse` (False <$ (readTVar late >>= check))
                                 `orElse` (True <$ ended)
                     unless gone stopServer
-    T.stopGracefullyAfter mgr 1000000 (T.forkManaged mgr "WarpQUIC draining" drain >> server) $
+    T.stopGracefullyAfter mgr drainerGrace (T.forkManaged mgr "WarpQUIC draining" drain >> server) $
         \_ -> return ()
 
--- | Seconds in microseconds, kept from overflowing on 32 bits.
+-- | Microseconds given to the draining thread to end by itself after the
+-- server ends, before the draining thread is killed.  The thread only
+-- waits in STM, so one second is plenty.
+drainerGrace :: Int
+drainerGrace = 1000000
+
+-- | Converts seconds to microseconds, clamped so that the result does not
+-- overflow on 32 bits.  warp has the same function, but does not export
+-- it.
 toMicros :: Int -> Int
 toMicros sec
     | sec <= 0 = 0
@@ -111,8 +120,9 @@ toMicros sec
 -- Stopping first tells every HTTP/3 connection to go away: GOAWAY, and the
 -- requests it has taken are answered.  The server is stopped once they are
 -- done, or once 'settingsGracefulShutdownTimeout' has passed, and closes
--- what is left.  The wait is in a thread of its own ('drainingBy'), so that
--- the caller, which may be stopping other servers too, is not held up.
+-- what is left.  The waiting is done by the draining thread of
+-- 'drainingBy', so the caller, which may be stopping other servers too, is
+-- not held up.
 stoppableBy :: Settings -> Draining -> QUICSettings -> QUICSettings
 #if MIN_VERSION_quic(0,3,15)
 stoppableBy settings drn quicsettings =
@@ -120,12 +130,13 @@ stoppableBy settings drn quicsettings =
         { Q.scInstallShutdownHandler = settingsInstallShutdownHandler settings . drainThen
         , Q.scCloseReason = (h3NoError, "server is closing")
 #if MIN_VERSION_quic(0,4,0)
-        , -- The draining is done here, so a stop closes what is left at once.
+        , -- 'drainingBy' drains the connections, so quic closes the
+          -- remaining connections immediately when the server stops.
           Q.scShutdownGrace = 0
 #endif
         }
   where
-    -- The draining thread takes it from here.
+    -- The draining thread of 'drainingBy' calls 'stopServer' later.
     drainThen stopServer = atomically $ do
         writeTVar (drainingVar drn) True
         writeTVar (stopVar drn) $ Just stopServer
@@ -149,8 +160,9 @@ quicApp
     -> InternalInfo
     -> Connection
     -> IO ()
--- Counted from its start, so that a stop does not take one still setting up
--- for gone and close it without GOAWAY.
+-- Each connection is counted from the start of 'quicApp': otherwise, a
+-- stop would take a connection still being set up for finished, and close
+-- the connection without GOAWAY.
 quicApp settings drn app ii conn = E.bracket_ (counting 1) (counting (-1)) $ do
     info <- getConnectionInfo conn
     mccc <- clientCertificateChain conn
@@ -166,7 +178,8 @@ quicApp settings drn app ii conn = E.bracket_ (counting 1) (counting (-1)) $ do
 #if !MIN_VERSION_http3(0,1,0)
         conf = H3.Config H3.defaultHooks pread $ timeoutManager ii
 #elif MIN_VERSION_http3(0,2,0)
-        -- http3 0.2 takes no time manager: quic's idle timeout supervises.
+        -- http3 0.2 takes no time manager: quic's idle timeout supervises
+        -- the connection.
         conf = H3.defaultConfig{H3.confPositionReadMaker = pread}
 #else
         conf =
@@ -181,8 +194,8 @@ quicApp settings drn app ii conn = E.bracket_ (counting 1) (counting (-1)) $ do
         Just appProto
             | "h3" `BS.isPrefixOf` appProto ->
                 runH3 conn conf $ server "Warp HTTP/3"
-            -- HTTP/0.9 has no GOAWAY: not waited for, and closed when the
-            -- server stops.
+            -- HTTP/0.9 has no GOAWAY: the draining does not wait for an
+            -- HQ connection, which is closed when the server stops.
             | otherwise ->
                 E.bracket_ (counting (-1)) (counting 1) $ HQ.run conn conf $ server "Warp HQ"
   where
