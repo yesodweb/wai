@@ -30,13 +30,12 @@ extra-deps:
   - crypton-x509-validation-1.6.13
   - ech-config-0.0.1
   - hpke-0.0.0
-  - http-semantics-0.4.2
-  # TEMPORARY: http2 with confTimeout (kazu-yamamoto/http2#213), until it
-  # is released. Revert to a Hackage version before merging.
-  - git: https://github.com/kazu-yamamoto/http2
-    commit: f3f0ed5708a3b98f66a03f3057063e0c2ab8499d
-  - network-3.2.12.0
-  - network-control-0.1.7
+  - http-semantics-0.5.0
+  - network-byte-order-0.1.10
+  - http2-5.5.0
+  - simple-sendfile-0.2.34
+  - network-3.2.16.0
+  - network-control-0.2.0
   - random-1.3.1
   - tls-2.1.11
   - tls-session-manager-0.0.7
@@ -46,5 +45,4 @@ extra-deps:
   - zlib-clib-1.3.1
 allow-newer: true
 allow-newer-deps:
-  - http2
   - http3

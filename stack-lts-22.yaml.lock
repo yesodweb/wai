@@ -47,33 +47,47 @@ packages:
   original:
     hackage: hpke-0.0.0
 - completed:
-    hackage: http-semantics-0.4.0@sha256:da8a98d542b2032cc12590847179577b0208a52bb3b9aa9a07c08d27d2a1714c,1513
+    hackage: http-semantics-0.5.0@sha256:99fadac382dda31d18d00207ad35fac4bce23855162e92bb0ae60fad75ded67d,1550
     pantry-tree:
-      sha256: d0e08875907c0fbff71813747fd93ce7bfd4e3d4a6b979df5c137430a9130f1d
-      size: 1188
+      sha256: e1fc2069fac3d68feaa925c8bd1b12a45a8a2a839c0dc0d1f6253b9039dc555a
+      size: 1261
   original:
-    hackage: http-semantics-0.4.0
+    hackage: http-semantics-0.5.0
 - completed:
-    hackage: http2-5.4.10@sha256:723b0f41d7414ee4ca18d758a5494fb91267e56fca4a4a53489e77adcb077ce0,10669
+    hackage: network-byte-order-0.1.10@sha256:d3fad360ad85b0ed468e66f0c1c791bae525afccff008d1820bc619e343972e8,706
     pantry-tree:
-      sha256: 38083710ba751bd229a191dbb5ef2b7b23b306655f0e9b3452769c338d20176a
-      size: 44944
+      sha256: 478d666e6f4ec120e0e9aa44642b7804c418ae5e3b1ed338bb7b3b774ee44f63
+      size: 275
   original:
-    hackage: http2-5.4.10
+    hackage: network-byte-order-0.1.10
 - completed:
-    hackage: network-3.2.9.0@sha256:48a0c4f91e460f892c629b76c9410336a978e9b58aa87c678aee587b4ca37698,5305
+    hackage: http2-5.5.0@sha256:6f3c4eafd773cf116e59c24374ff0780014eb65b87196dbdcfcb2cc7ab87b440,11511
     pantry-tree:
-      sha256: b88e26eb8d6a77c8bfe9cc4eb5576dbae6f9eaaddfcb23823e4910e6da9058a3
-      size: 4039
+      sha256: 8bdabd22a3db36c05c5662d14fffa56670e79f95ac4c4ae10873efc20501f745
+      size: 45259
   original:
-    hackage: network-3.2.9.0
+    hackage: http2-5.5.0
 - completed:
-    hackage: network-control-0.1.7@sha256:bfe3318c5cf6573dd585b126ec1197eae291a9a6df178006bf19da5c8aa14d68,1255
+    hackage: simple-sendfile-0.2.34@sha256:8dc2e61bca02ab1522ee1bb4c482b587c5308ec6dcb9ba30f37c098d8726b2aa,2749
     pantry-tree:
-      sha256: 6deb24c404f6e592be1f391f04c97f66169f97cacb0dd37403a6aa1e781846ef
+      sha256: 9057beb30d7f9bdcd45acfa6e9c0fcfd1b55c1a49f03568f6e219247eb222421
+      size: 843
+  original:
+    hackage: simple-sendfile-0.2.34
+- completed:
+    hackage: network-3.2.16.0@sha256:5e9b1f157014b90603dce772c9213114226886322f4a061423daa53cabb1eff3,5532
+    pantry-tree:
+      sha256: 3702508b547b2421d969e3cd11e8af6905f2b6d0889dcdcdcb171c0a15eae778
+      size: 4382
+  original:
+    hackage: network-3.2.16.0
+- completed:
+    hackage: network-control-0.2.0@sha256:481caffe61a45a5e75b339befc0f14937f01dab5fda8588e870a3c65adec751e,1255
+    pantry-tree:
+      sha256: aeb0df46db7f74a0530b4054782a20b50c29898b0edb0299b8a59bbd174af904
       size: 619
   original:
-    hackage: network-control-0.1.7
+    hackage: network-control-0.2.0
 - completed:
     hackage: random-1.3.1@sha256:0b4f649c3e78713b2ccad1535251ee34b148237fb2229d7058c2b1d9ccc324b8,6004
     pantry-tree:

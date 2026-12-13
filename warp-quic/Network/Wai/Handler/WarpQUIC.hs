@@ -122,14 +122,16 @@ quicApp settings drn app ii conn = do
                 , quicClientCertificate = mccc
                 }
         pread = pReadMaker ii
-        timmgr = timeoutManager ii
 #if !MIN_VERSION_http3(0,1,0)
-        conf = H3.Config H3.defaultHooks pread timmgr
+        conf = H3.Config H3.defaultHooks pread $ timeoutManager ii
+#elif MIN_VERSION_http3(0,2,0)
+        -- http3 0.2 takes no time manager: quic's idle timeout supervises.
+        conf = H3.defaultConfig{H3.confPositionReadMaker = pread}
 #else
         conf =
             H3.defaultConfig
                 { H3.confPositionReadMaker = pread
-                , H3.confTimeoutManager = timmgr
+                , H3.confTimeoutManager = timeoutManager ii
                 }
 #endif
         server label = http2server label settings ii transport addr app
@@ -144,9 +146,11 @@ quicApp settings drn app ii conn = do
             | otherwise -> HQ.run conn conf $ server "Warp HQ"
   where
     counting n = atomically $ modifyTVar' (activeVar drn) (+ n)
-#if MIN_VERSION_http3(0,1,10)
+#if MIN_VERSION_http3(0,2,0)
     -- GOAWAY once the server is stopping, then the requests taken are
     -- answered and the connection ends.
+    runH3 c f s = H3.runGracefully c f s $ readTVar (drainingVar drn) >>= check
+#elif MIN_VERSION_http3(0,1,10)
     runH3 = H3.runWith $ readTVar (drainingVar drn) >>= check
 #else
     runH3 = H3.run
