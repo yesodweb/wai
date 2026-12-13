@@ -19,9 +19,9 @@ library
     build-depends:
         base >=4.13 && <5,
         bytestring,
-        http3 <0.2,
+        http3 >=0.2 && <0.3,
         network,
-        quic >=0.2 && <0.4,
+        quic >=0.4 && <0.5,
         stm,
         tls >=0.8 && < 3,
         wai,
