@@ -53,8 +53,8 @@ spec = describe "graceful shutdown" $ do
         stopWhileServing (setOnException (\_ _ -> pure ())) (putMVar killed)
         timeout 1_000_000 (byManager <$> takeMVar killed) `shouldReturn` Just True
 
-    -- Reported once, as the connection's end rather than the request's,
-    -- and not taken for a request which failed and was closed.
+    -- The kill is reported once, as the end of the connection, not as the
+    -- exception of a request which failed and was closed.
     it "does not report its kill as the request's exception" $ do
         reported <- newIORef []
         let record mreq e = atomicModifyIORef' reported $ \es -> ((isJust mreq, byManager e) : es, ())
@@ -114,10 +114,11 @@ spec = describe "graceful shutdown" $ do
                 connectionsClosed `shouldBe` 1
 
     it "kills a connection forked but not yet scheduled (#1126)" $ do
-        -- The thread records itself, so between the accept loop keeping a
-        -- place for it and the thread being scheduled there is nothing to
-        -- kill.  A 'settingsFork' which does not schedule at once -- what
-        -- the reporter of #1126 sets -- makes the window wide.
+        -- The thread records itself, so between the accept loop reserving a
+        -- place for the thread and the thread being scheduled there is
+        -- nothing to kill.  A 'settingsFork' which does not schedule the
+        -- thread immediately -- as the reporter of #1126 sets -- makes the
+        -- window wide.
         servingNow <- newEmptyMVar
         forked <- newEmptyMVar
         let app _ respond = do
@@ -153,7 +154,8 @@ spec = describe "graceful shutdown" $ do
             withAsync (runSettingsSocket settings sock app) $ \server -> do
                 stopAccepting <- takeMVar stopSlot
                 client <- openConnection testPort
-                -- Part of the headers, which the server reads and waits on.
+                -- Part of the headers: the server reads the part and waits
+                -- for the rest.
                 sendAll client "GET / HTTP/1.1\r\nHost: loc"
                 threadDelay 200_000
                 stopAccepting
@@ -265,8 +267,9 @@ spec = describe "graceful shutdown" $ do
     -- Settings which record each exception reported, as shown.
     recordingShown thrown =
         setOnException $ \_ e -> atomicModifyIORef' thrown $ \es -> (show e : es, ())
-    -- The application answers without reading the body, which is then
-    -- read to the end to keep the connection alive, until the shutdown.
+    -- The application answers without reading the body.  warp then reads
+    -- the body to the end to keep the connection alive, until the
+    -- shutdown.
     bodyCutShort modify request = do
         stopSlot <- newEmptyMVar
         thrown <- newIORef []

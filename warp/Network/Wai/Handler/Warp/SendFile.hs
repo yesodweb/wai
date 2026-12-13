@@ -53,10 +53,11 @@ sendFile s _ _ fid off len act hdr = case mfid of
 sendFile _ = readSendFile
 #endif
 
--- | 'sendFile' which gives up once the 'STM' action succeeds, while
---   waiting for the socket to become writable.  What the action gave is
---   returned as 'Left'.  Without sendfile(), this is 'readSendFile', so
---   the send function given should itself give up.
+-- | Sends a file like 'sendFile', but gives up when the 'STM' action
+-- succeeds while 'sendFileWith' waits for the socket to become
+-- writable.  Returns the result of the action as 'Left'.  Without
+-- sendfile(), 'sendFileWith' is 'readSendFile', so the send function
+-- specified should give up by itself.
 --
 -- @since 3.5.0
 sendFileWith

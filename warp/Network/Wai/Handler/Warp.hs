@@ -22,11 +22,11 @@
 -- HTTP\/1.0, HTTP\/1.1 and HTTP\/2 are supported. For HTTP\/2,
 -- Warp supports direct and ALPN (in TLS) but not upgrade.
 --
--- Note on slowloris timeouts: each connection is supervised by a watchdog
--- which times out a peer that does not send what it owes or does not read
--- what it is sent, never an application that is slow to answer.  A request
--- body partly consumed needs nothing more; 'pauseTimeout' is kept for
--- compatibility and does nothing.
+-- Note on slowloris timeouts: a watchdog supervises each connection.  The
+-- watchdog times out a peer which stops sending a request or stops reading
+-- a response, but never an application which is slow to answer.  An
+-- application which reads only part of a request body needs to do nothing
+-- more; 'pauseTimeout' does nothing and is kept for compatibility.
 module Network.Wai.Handler.Warp (
     -- * Run a Warp server
 
@@ -253,10 +253,11 @@ setOnOpen x y = y{settingsOnOpen = x}
 setOnClose :: (SockAddr -> IO ()) -> Settings -> Settings
 setOnClose x y = y{settingsOnClose = x}
 
--- | "Slow-loris" timeout in seconds.  A connection which makes no network
--- progress for this long is closed; the watchdog may notice it up to a
--- quarter of the timeout (at most a second) late.  It is not applied to
--- application code, only network progress.  Zero or less means none.
+-- | "Slow-loris" timeout in seconds.  warp closes a connection which makes
+-- no network progress for the timeout.  The watchdog may notice the
+-- timeout up to a quarter of the timeout (at most a second) late.  The
+-- timeout applies only to network progress, not to application code.  Zero
+-- or less disables the timeout.
 --
 -- Default value: 30
 --
@@ -270,7 +271,7 @@ setTimeout x y = y{settingsTimeout = x}
 -- @since 2.1.0
 setManager :: Manager -> Settings -> Settings
 setManager x y = y{settingsManager = Just x}
-{-# DEPRECATED setManager "only settingsTimeout is used for time-outs" #-}
+{-# DEPRECATED setManager "warp ignores the manager; use setTimeout instead" #-}
 
 -- | Cache duration time of file descriptors in seconds. 0 means that the cache mechanism is not used.
 --
@@ -387,8 +388,8 @@ getGracefulShutdownTimeout = settingsGracefulShutdownTimeout
 -- Note that by default, the graceful shutdown mode lasts indefinitely
 -- (see 'setGracefulShutdownTimeout'). If you install a signal handler as above,
 -- upon receiving that signal, the custom shutdown action will run /and/ the
--- requests already being served will be finished; idle connections and
--- requests not yet fully received are closed.
+-- requests already being served will be finished; warp closes idle
+-- connections and connections whose request is not yet fully received.
 --
 -- You may instead prefer to do one or both of the following:
 --
@@ -443,11 +444,12 @@ setFork fork' s = s{settingsFork = fork'}
 
 -- | Code to accept a new connection.
 --
--- Not used any more: warp accepts with network's @acceptWith@, which the
--- shutdown can stop while it waits.  To make connections some other way,
--- run the server with 'runSettingsConnectionMaker' and a connection maker
--- of your own, all from "Network.Wai.Handler.Warp.Internal".  The server
--- state is made first, so that the connections see the shutdown:
+-- Ignored since 3.5.0, a breaking change: warp accepts with network's
+-- @acceptWith@, which the shutdown can stop while @acceptWith@ waits.  To
+-- make connections in another way, run the server with
+-- 'runSettingsConnectionMaker' and a connection maker of your own, all
+-- from "Network.Wai.Handler.Warp.Internal".  Make the server state first, so
+-- that the connections see the shutdown:
 --
 -- @
 -- serve :: Settings -> Socket -> Application -> IO ()
@@ -455,18 +457,18 @@ setFork fork' s = s{settingsFork = fork'}
 --     (_, settings) <- 'makeServerState' settings0
 --     let getConnMaker = do
 --             (s, sa) <- 'Network.Socket.accept' listenSock -- or connect out
---             -- what was done after accepting goes here
+--             -- per-connection setup, e.g. setSocketOption s NoDelay 1
 --             return (\\cc -> 'socketConnection' settings cc s, sa)
 --     'runSettingsConnectionMaker' settings getConnMaker app
 -- @
 --
--- That server installs no shutdown handler, and stops once the connection
--- maker throws, as when the listening socket is closed.
+-- @serve@ installs no shutdown handler, and stops when the connection
+-- maker throws, for example when the listening socket is closed.
 --
 -- @since 3.3.24
 setAccept :: (Socket -> IO (Socket, SockAddr)) -> Settings -> Settings
 setAccept accept' s = s{settingsAccept = accept'}
-{-# DEPRECATED setAccept "not used any more; see its documentation for runSettingsConnectionMaker" #-}
+{-# DEPRECATED setAccept "warp ignores the accept action; use runSettingsConnectionMaker instead, as the documentation of setAccept shows" #-}
 
 -- | Do not use the PROXY protocol.
 --
@@ -540,15 +542,17 @@ setServerPushLogger lgr y = y{settingsServerPushLogger = lgr}
 
 -- | Set the graceful shutdown timeout. A timeout of `Nothing' will
 -- wait indefinitely, and a number, if provided, will be treated as seconds
--- to wait for requests to finish; the connections still there then are
--- killed and given up to two seconds more to unwind.
+-- to wait for requests to finish.  After the timeout, warp kills the
+-- remaining connections and waits up to two more seconds for the killed
+-- threads to finish.
 --
--- Graceful shutdown mode is entered when the action handed to the
--- shutdown handler is called, or the listening socket is closed; see
+-- Graceful shutdown mode starts when the action passed to the shutdown
+-- handler is called, or when the listening socket is closed; see
 -- 'setInstallShutdownHandler' for an example of how this could be done in
 -- response to a UNIX signal.  'runSettingsConnection' and the like install
--- no handler: for them, it is entered when their connection maker fails
--- because its socket was closed.
+-- no handler: with those functions, graceful shutdown mode starts when the
+-- connection maker fails because the socket of the connection maker was
+-- closed.
 --
 -- @since 3.2.8
 setGracefulShutdownTimeout
@@ -586,12 +590,14 @@ setMaxBuilderResponseBufferSize maxRspBufSize settings = settings{settingsMaxBui
 setUnsafeClose :: Bool -> Settings -> Settings
 setUnsafeClose x y = y{settingsUnsafeClose = x}
 
--- | Kept for compatibility: it does nothing from 3.5.0, whose watchdog does
--- not time an application out for consuming a request body partly.
+-- | Does nothing since 3.5.0, and is kept for compatibility: the watchdog
+-- of 3.5.0 does not time out an application which reads only part of a
+-- request body.
 --
 -- @since 3.0.10
 pauseTimeout :: Request -> IO ()
 pauseTimeout = fromMaybe (return ()) . Vault.lookup pauseTimeoutKey . vault
+{-# DEPRECATED pauseTimeout "does nothing since warp 3.5.0; remove the call" #-}
 
 -- | Getting file information of the target file.
 --

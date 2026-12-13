@@ -68,8 +68,9 @@ http2
 http2 settings ii conn cc transport app peersa _th bs = do
     rawRecvN <- makeRecvN bs $ connRecv conn
     writeBuffer <- readIORef $ connWriteBuffer conn
-    -- Held for a send: the sender and a GOAWAY of the receiver send at
-    -- once, and each must give up on its own 'connSendGiveUp'.
+    -- Held during a send: the sender thread and a GOAWAY from the receiver
+    -- thread may send at the same time, and each send must give up on the
+    -- 'STM' action of the send.
     sendLock <- newTMVarIO ()
     -- This thread becomes the sender in http2 library.
     --
@@ -87,17 +88,20 @@ http2 settings ii conn cc transport app peersa _th bs = do
             if not locked
                 then return $ Left ()
                 else (`E.finally` atomically (putTMVar sendLock ())) $ do
-                    -- Only this send's give-up: what other sends read
-                    -- afterwards (a TLS alert, say) is restored.
+                    -- Replaces 'connSendGiveUp' for this send only, and
+                    -- restores the old value for later sends (a TLS alert,
+                    -- for example).
                     let var = connSendGiveUp cc
                     old <- readTVarIO var
                     atomically $ writeTVar var giveUp
                     ((Right <$> sendBS frame) `E.catch` \T.TimeoutThread -> return (Left ()))
                         `E.finally` atomically (writeTVar var old)
-        -- And what a read gives up on through 'connRecvGiveUp', so that
-        -- the receiver is stopped without being interrupted.  A short read
-        -- is a give-up if the action has fired, and the end of input, the
-        -- empty string, if not: its bytes were taken for a whole frame header.
+        -- The http2 library also sets the 'STM' action of a read through
+        -- 'connRecvGiveUp', so that the receiver thread stops without an
+        -- interruption.  A short read means giving up if the action has
+        -- fired, and otherwise the end of input, returned as the empty
+        -- string: the bytes of a short read would be taken for a whole
+        -- frame header.
         recvNWith n giveUp = do
             atomically $ writeTVar (connRecvGiveUp cc) giveUp
             r <- recvN n
@@ -126,7 +130,8 @@ http2 settings ii conn cc transport app peersa _th bs = do
     when ok $ do
         -- The connection is the http2 library's from here.
         handOver $ connWatchdog cc
-        -- The shutdown is http2's to drain from here, with GOAWAY.
+        -- From here, the http2 library drains the connection with GOAWAY
+        -- when the server shuts down.
         atomically $ writeTVar (connHandedOver cc) True
         runH2 settings conf $
             http2server "Warp HTTP/2" settings ii transport peersa app
@@ -211,7 +216,7 @@ http2server label settings ii transport addr app h2req0 aux0 response = do
         !hdr = H2.requestHeaders h2req
         !bdy = H2.getRequestBodyChunk h2req
         !bdylen = H2.requestBodySize h2req
-        -- http2 supervises the connection, not each request.
+        -- The http2 library supervises the connection, not each request.
         !th = T.emptyHandle
 
     logResponse = S.settingsLogger settings

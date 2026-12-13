@@ -46,21 +46,23 @@ threadManager (Counter tm) = tm
 waitForZero :: Counter -> IO ()
 waitForZero (Counter tm) = waitUntilAllGone tm
 
--- | 'waitForZero' for at most the given microseconds, saying whether the
---   connections are gone.
+-- | Waits like 'waitForZero', but for at most the microseconds specified.
+-- Returns 'True' when no connection is left.
 waitForZeroFor :: Counter -> Int -> IO Bool
 waitForZeroFor (Counter tm) = waitUntilAllGoneFor tm
 
 data HasDecreased = HasDecreased | NoConnections | StillOpen
     deriving (Eq, Show)
 
--- | Waiting for a connection to end, for a second at most: the accept
---   loop waiting here looks again then, at whether it has been told to
---   stop among the rest.  With none to wait for, it waits the second.
+-- | Waits for a connection to end, for at most 'decreaseWait'.  The accept
+-- loop calls 'waitForDecreased' when file descriptors run out, and after
+-- 'decreaseWait' checks again whether the loop has to stop.  With no
+-- connection to wait for, 'waitForDecreased' waits for 'decreaseWait'
+-- and returns 'NoConnections'.
 waitForDecreased :: Counter -> IO HasDecreased
 waitForDecreased (Counter tm) = do
     n0 <- atomically $ countManaged tm
-    late <- registerDelay 1_000_000
+    late <- registerDelay decreaseWait
     let expired = readTVar late >>= check
     if n0 <= 0
         then NoConnections <$ atomically expired
@@ -72,11 +74,15 @@ waitForDecreased (Counter tm) = do
             )
                 `orElse` (StillOpen <$ expired)
 
--- | Serving a connection on a thread made by the given fork.  The
---   connection is counted from here rather than from when that thread
---   starts: the accept loop does not wait for it, and a connection which
---   has been accepted must not look to 'waitForZero' like one that is
---   gone.
+-- | Microseconds for which 'waitForDecreased' waits at most: one second
+-- keeps the accept loop responsive to a stop.
+decreaseWait :: Int
+decreaseWait = 1_000_000
+
+-- | Serves a connection on a thread made by the fork specified.  The
+-- connection is counted before the fork, not when the thread starts:
+-- the accept loop does not wait for the thread, and 'waitForZero' must
+-- not take an accepted connection for a finished one.
 forkConnection
     :: Counter
     -> (((forall x. IO x -> IO x) -> IO ()) -> IO ())
@@ -84,12 +90,12 @@ forkConnection
     -> ((forall x. IO x -> IO x) -> IO ())
     -- ^ Serving the connection
     -> IO ()
-    -- ^ Run instead when the thread never serves it: the fork failing, or
-    --   a manager stopped before the thread could be recorded
+    -- ^ Run instead when no thread serves the connection: when the fork
+    --   fails, or when the manager stops before recording the thread
     -> IO ()
 forkConnection (Counter tm) fork io refused = do
-    -- Whoever claims it first, the thread to serve or a way out without
-    -- it to give up on it, is the only one to do so.
+    -- Either the serving thread or 'abandon' claims the connection, and
+    -- only the first claim runs.
     claimed <- newIORef False
     let claim = atomicModifyIORef' claimed $ \b -> (True, not b)
         abandon = claim >>= \won -> when won refused

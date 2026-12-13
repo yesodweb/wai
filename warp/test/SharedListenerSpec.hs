@@ -21,8 +21,9 @@ import System.Timeout (timeout)
 spec :: Spec
 spec = describe "a listening socket shared by two accept loops" $ do
     -- As after a fork: two descriptors for one socket.  Both loops wake
-    -- for the connection and one takes it; the other used to wait in
-    -- accept for the next one, and did not stop until it came.
+    -- for the connection and one loop takes the connection; the other loop
+    -- used to wait in accept for the next connection, and did not stop
+    -- until the next connection came.
     it "stops both, the one that missed the connection too" $ do
         bracket openFreePort (close . snd) $ \(testPort, sock) -> do
             sock2 <- withFdSocket sock $ \fd -> do

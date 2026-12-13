@@ -123,7 +123,8 @@ http1server settings ii conn cc transport app addr th istatus src =
         -- See comment below referencing
         -- https://github.com/yesodweb/wai/issues/618
         | Just NoKeepAliveRequest <- fromException e = return ()
-        -- A receive given up on, as at end of input.
+        -- A receive stopped by the shutdown or the timeout, treated as the
+        -- end of input.
         | Just RecvGivenUp <- fromException e = return ()
         -- No valid request
         | Just (BadFirstLine _) <- fromException e = return ()
@@ -157,7 +158,9 @@ http1server settings ii conn cc transport app addr th istatus src =
                 idxhdr
                 nextBodyFlush
                 `catch` \e -> do
-                    -- A kill or a give-up is not the request's to report.
+                    -- A kill or 'RecvGivenUp' is not a failure of the
+                    -- request, so 'settingsOnException' does not report
+                    -- the exception.
                     when (isAsyncException e) $ throwIO e
                     settingsOnException settings (Just req) e
                     -- Don't throw the error again to prevent calling settingsOnException twice.
@@ -229,8 +232,8 @@ processRequest settings ii conn app th istatus src req mremainingRef idxhdr next
     -- the number of cores is small.
     Conc.yield
 
-    -- The rest of a body cut short by the shutdown, not by the peer, closes
-    -- the connection with nothing to report, as a request cut short does.
+    -- When the shutdown, not the peer, cuts the rest of a body short, warp
+    -- closes the connection without a report, as for a request cut short.
     let quietIfDown act =
             act `catch` \e -> case e of
                 ConnectionClosedByPeer -> do

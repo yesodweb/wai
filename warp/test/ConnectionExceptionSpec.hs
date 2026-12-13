@@ -122,7 +122,7 @@ spec = describe "connection exception peer" $ do
   where
     unusedApplication _ _ = fail "connection maker must fail before the application"
 
--- A maker with nothing accepted to close.
+-- A 'ConnMaker' with no accepted socket to close.
 failing :: (ConnContext -> IO (Connection, Transport)) -> ConnMaker
 failing mk = ConnMaker mk (return ())
 

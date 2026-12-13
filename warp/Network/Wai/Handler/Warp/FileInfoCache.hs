@@ -73,8 +73,8 @@ getAndRegisterInfo reaper path = do
         Just Negative -> throwIO (userError "FileInfoCache:getAndRegisterInfo")
         Just (Positive x) -> return x
         Nothing ->
-            -- Only a file which is not there is cached as such: an
-            -- asynchronous exception is not replaced with a 404.
+            -- Only an 'IOException' caches the file as missing, so an
+            -- asynchronous exception does not turn into a 404.
             positive reaper path
                 `catch` \(_ :: IOException) -> negative reaper path
 

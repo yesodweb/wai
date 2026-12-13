@@ -190,15 +190,17 @@ data ConnContext = ConnContext
     -- throwing 'T.TimeoutThread' when it gives up, is never left blocked
     -- in a send.
     , connRecvGiveUp :: TVar (STM ())
-    -- ^ What a receive of this connection gives up on: nothing to begin
-    -- with, the http2 library's once an HTTP\/2 connection is handed to it.
-    -- 'Network.Wai.Handler.Warp.Internal.makeWatchedRecv' reads it, and
-    -- throws 'RecvGivenUp' when it fires; the connection's own receive
-    -- ends as at end of input then.
+    -- ^ The 'STM' action which a receive of the connection gives up on:
+    -- @retry@ at first, and the action of the http2 library after an
+    -- HTTP\/2 connection is handed over to the library.
+    -- 'Network.Wai.Handler.Warp.Internal.makeWatchedRecv' reads
+    -- 'connRecvGiveUp', and throws 'RecvGivenUp' when the action fires; the
+    -- 'connRecv' of the connection then returns the end of input.
     , connHandedOver :: TVar Bool
-    -- ^ Whether the connection is the http2 library's, which drains it
-    -- itself with GOAWAY when the server shuts down: a receive then no
-    -- longer ends on the shutdown, as it does for HTTP\/1.1.
+    -- ^ Whether the connection has been handed over to the http2 library,
+    -- which drains the connection with GOAWAY when the server shuts down.
+    -- After the handover, a receive no longer stops on the shutdown, as a
+    -- receive does for HTTP\/1.1.
     }
 
 -- This function isn't used nor exported...
@@ -256,24 +258,25 @@ readLeftoverSource (Source ref _) = readIORef ref
 
 ----------------------------------------------------------------
 
--- | Thrown by 'Network.Wai.Handler.Warp.Internal.makeWatchedRecv' when a
---   receive is given up on, by the shutdown or by 'connRecvGiveUp'.  Not an
---   'IOException', so that a TLS backend does not take it for the peer's
---   EOF, and close_notify can still be sent.
+-- | Thrown by 'Network.Wai.Handler.Warp.Internal.makeWatchedRecv' when the
+-- shutdown or 'connRecvGiveUp' stops a receive.  'RecvGivenUp' is not an
+-- 'IOException', so that a TLS backend does not take 'RecvGivenUp' for
+-- the peer's EOF, and can still send close_notify.
 --
 -- @since 3.5.0
 data RecvGivenUp = RecvGivenUp deriving (Show)
 
 instance E.Exception RecvGivenUp
 
--- | What a connection maker hands warp for a connection it accepted:
---   how to make the connection, and how to close what was accepted without
---   making it.  Once warp has it, exactly one of the two is called, once:
---   'makeConnection' on the thread serving the connection, whose
---   'connClose' warp calls in the end, or 'abandonConnection' when that
---   thread never runs, its fork failing or the server stopping first.  A
---   connection maker which fails before handing this over must close what
---   it accepted itself, and so must 'makeConnection' if it fails.
+-- | What a connection maker gives warp for an accepted connection: how to
+-- make the connection, and how to close the accepted socket without
+-- making the connection.  warp calls exactly one of the two, once:
+-- 'makeConnection' on the thread serving the connection, after which
+-- warp calls 'connClose' in the end, or 'abandonConnection' when the
+-- thread never runs, because the fork fails or the server stops first.
+-- A connection maker which fails before returning a t'ConnMaker' must
+-- close the accepted socket by itself, and so must 'makeConnection'
+-- when 'makeConnection' fails.
 --
 -- @since 3.5.0
 data ConnMaker = ConnMaker

@@ -79,9 +79,9 @@ recvRequest
     -- Body producing action used for flushing the request body
 recvRequest firstRequest settings conn cc ii th addr src transport = do
     let wd = connWatchdog cc
-    -- A request not sent, or not sent whole, because the server is
-    -- shutting down ends the connection as a keep-alive one does, not as
-    -- the peer's fault: no 400 is sent for it.
+    -- When the shutdown stops a request before the request is fully
+    -- received, warp ends the connection as at the end of a keep-alive
+    -- connection, without blaming the peer: warp sends no 400.
     hdrlines <-
         headerLines (settingsMaxTotalHeaderLength settings) firstRequest src
             `catch` \e -> case e of

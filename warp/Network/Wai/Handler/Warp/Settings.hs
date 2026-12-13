@@ -63,7 +63,7 @@ onConnectionException settings address =
 --
 -- > setTimeout 20 defaultSettings
 --
--- Durations here are in seconds.
+-- Durations in 'Settings' are in seconds.
 data Settings = Settings
     { settingsPort :: Port
     -- ^ Port to listen on. Default value: 3000
@@ -112,7 +112,8 @@ data Settings = Settings
     --
     -- @since 3.0.4
     , settingsAccept :: Socket -> IO (Socket, SockAddr)
-    -- ^ Not used any more: see 'Network.Wai.Handler.Warp.setAccept'.
+    -- ^ Ignored since 3.5.0, a breaking change: see
+    -- 'Network.Wai.Handler.Warp.setAccept' for what to use instead.
     --
     -- @since 3.3.24
     , settingsNoParsePath :: Bool
@@ -170,8 +171,9 @@ data Settings = Settings
     -- @since 3.2.7
     , settingsGracefulShutdownTimeout :: Maybe Int
     -- ^ An optional timeout to limit the time (in seconds) waiting for
-    -- a graceful shutdown of the web server.  The connections still there
-    -- then are killed and given up to two seconds more to unwind.
+    -- a graceful shutdown of the web server.  After the timeout, warp kills
+    -- the remaining connections and waits up to two more seconds for the
+    -- killed threads to finish.
     --
     -- @since 3.2.8
     , settingsGracefulCloseTimeout1 :: Int
@@ -240,7 +242,7 @@ data Settings = Settings
     -- @since 3.4.21
     }
 
-{-# DEPRECATED settingsAccept "not used any more; see the documentation of setAccept" #-}
+{-# DEPRECATED settingsAccept "warp ignores the accept action; use runSettingsConnectionMaker instead, as the documentation of setAccept shows" #-}
 
 -- | Specify usage of the PROXY protocol.
 data ProxyProtocol
@@ -407,10 +409,11 @@ defaultShouldDisplayException se
     , et == ResourceVanished || et == InvalidArgument =
         False
     | isAsyncException se = False
-    -- A receive given up on, let out by a connection maker of the user's.
+    -- 'RecvGivenUp' thrown out of a user's connection maker: the shutdown
+    -- or the timeout stopped a receive.
     | Just RecvGivenUp <- fromException se = False
-    -- An HTTP/2 peer which goes away, resets or falls silent; a wrapped
-    -- exception is judged as itself.
+    -- An HTTP/2 peer which goes away, resets or falls silent.  An exception
+    -- wrapped in 'H2C.BadThingHappen' is judged as the inner exception.
     | Just (e :: H2C.HTTP2Error) <- fromException se = case e of
         H2C.ConnectionIsClosed -> False
         H2C.ConnectionIsTimeout -> False
@@ -519,8 +522,9 @@ warpVersion =
   "unknown"
 #endif
 
--- | Seconds in microseconds, clamped: past about 35 minutes on 32 bits
---   the product overflows.  None, or fewer, is 0.
+-- | Converts seconds to microseconds, clamped to 'maxBound': on 32 bits,
+-- the product overflows past about 35 minutes.  Zero or negative seconds
+-- give 0.
 secondsToMicros :: Int -> Int
 secondsToMicros seconds
     | seconds <= 0 = 0

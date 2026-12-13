@@ -57,9 +57,9 @@ runServerUntil end = do
         end sock closeListenSocket
         takeMVar outcome
 
--- Run a server whose connections are made by an accept action of the
--- caller's, as 'setAccept' documents, so that a test can make accept()
--- fail with an errno of its choosing, and report how the server ended.
+-- Runs a server whose connections come from an accept action given by the
+-- caller, as the documentation of 'setAccept' shows, so that a test can
+-- make accept() fail with any errno.  Returns how the server ended.
 runAcceptUntil
     :: (Socket -> IO (Socket, SockAddr))
     -> (Socket -> IO ())
@@ -149,7 +149,7 @@ spec = do
                         then ioError (errnoToIOError "accept" eNETDOWN Nothing Nothing)
                         else accept sock
             served <- newIORef Nothing
-            -- Well before the watchdog's 30 seconds: the keep-alive
+            -- Well before the 30 seconds of the watchdog: the keep-alive
             -- connection left open has to see the shutdown.
             r <- timeout 5_000_000 $ runAcceptUntil flakyAccept $ \sock -> do
                 port <- socketPort sock
@@ -158,7 +158,7 @@ spec = do
                         responseBody
                             <$> sendGET ("http://127.0.0.1:" ++ show port ++ "/")
                 writeIORef served (Just (body :: Either SomeException BL.ByteString))
-                -- Ends this server, which has no shutdown handler.
+                -- Ends the server, which has no shutdown handler.
                 close sock
             outcome <- readIORef served
             case outcome of
