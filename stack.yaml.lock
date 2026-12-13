@@ -103,12 +103,12 @@ packages:
   original:
     hackage: mlkem-0.2.2.0
 - completed:
-    hackage: network-3.2.9.0@sha256:48a0c4f91e460f892c629b76c9410336a978e9b58aa87c678aee587b4ca37698,5305
+    hackage: network-3.2.12.0@sha256:8049eced2bad4005640708aca28119fb5c4f90f2e2d00f0bdec1c1ba52107b3a,5532
     pantry-tree:
-      sha256: b88e26eb8d6a77c8bfe9cc4eb5576dbae6f9eaaddfcb23823e4910e6da9058a3
-      size: 4039
+      sha256: a35e2ca8e41886b7e592ef55ab19f2508e9768bd4c550cfe50f8873e96593c1d
+      size: 4382
   original:
-    hackage: network-3.2.9.0
+    hackage: network-3.2.12.0
 - completed:
     hackage: quic-0.3.2@sha256:2b21fba5ae2fe81f5ffee4fc3171d79c29d3023edf85aa5ce61df5e074205d6d,7658
     pantry-tree:
