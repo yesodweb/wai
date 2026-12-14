@@ -32,6 +32,8 @@ Requires http2 5.5, time-manager 0.5.3, simple-sendfile 0.2.34 and network
 
 Pull requests:
 
+* warp, warp-tls: stop by event polling, and give warp a ConnMaker.
+  [#1185](https://github.com/yesodweb/wai/pull/1185)
 * warp: send GOAWAY on HTTP/2 connections when stopping.
   [#1169](https://github.com/yesodweb/wai/pull/1169)
 * warp: evaluate an entity-tag in If-Range.
