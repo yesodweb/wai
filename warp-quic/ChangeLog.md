@@ -1,5 +1,19 @@
 # Revision history for warp-quic
 
+## 0.1.0
+
+Breaking changes:
+
+* Only `QUICSettings`, `runQUIC`, `runQUICSocket` and `runQUICSockets` are
+  exported from `Network.Wai.Handler.WarpQUIC`.
+
+Other changes:
+
+* With http3 0.2, HTTP/3 connections are drained with `runGracefully` of
+  http3.
+
+Requires time-manager 0.5.3.
+
 ## 0.0.5
 
 A QUIC server is stopped through `settingsInstallShutdownHandler`, as a TCP
