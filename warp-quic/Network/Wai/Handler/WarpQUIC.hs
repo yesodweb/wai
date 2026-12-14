@@ -1,4 +1,3 @@
-{-# LANGUAGE CPP #-}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -136,16 +135,13 @@ toMicros sec
 -- * macOS for a wildcard address: this server keeps receiving, new
 --   connections included, until its sockets are closed.
 stoppableBy :: Settings -> Draining -> QUICSettings -> QUICSettings
-#if MIN_VERSION_quic(0,3,15)
 stoppableBy settings drn quicsettings =
     quicsettings
         { Q.scInstallShutdownHandler = settingsInstallShutdownHandler settings . drainThen
         , Q.scCloseReason = (h3NoError, "server is closing")
-#if MIN_VERSION_quic(0,4,0)
         , -- 'drainingBy' drains the connections, so quic closes the
           -- remaining connections immediately when the server stops.
           Q.scShutdownGrace = 0
-#endif
         }
   where
     -- The draining thread of 'drainingBy' calls 'stopServer' later.
@@ -159,11 +155,6 @@ stoppableBy settings drn quicsettings =
 --   connection whose application has finished normally says.
 h3NoError :: ApplicationProtocolError
 h3NoError = ApplicationProtocolError 0x100
-#else
--- quic before 0.3.15 has no hook to install this on, and no way to stop a
--- server from out here at all.
-stoppableBy _ _ quicsettings = quicsettings
-#endif
 
 quicApp
     :: Settings
@@ -186,38 +177,23 @@ quicApp settings drn app ii conn = E.bracket_ (counting 1) (counting (-1)) $ do
                 , quicChiperID = cipherID $ cipher info
                 , quicClientCertificate = mccc
                 }
-        pread = pReadMaker ii
-#if !MIN_VERSION_http3(0,1,0)
-        conf = H3.Config H3.defaultHooks pread $ timeoutManager ii
-#elif MIN_VERSION_http3(0,2,0)
         -- http3 0.2 takes no time manager: quic's idle timeout supervises
         -- the connection.
-        conf = H3.defaultConfig{H3.confPositionReadMaker = pread}
-#else
-        conf =
-            H3.defaultConfig
-                { H3.confPositionReadMaker = pread
-                , H3.confTimeoutManager = timeoutManager ii
-                }
-#endif
+        conf = H3.defaultConfig{H3.confPositionReadMaker = pReadMaker ii}
         server label = http2server label settings ii transport addr app
     case malpn of
         Nothing -> return ()
         Just appProto
             | "h3" `BS.isPrefixOf` appProto ->
                 runH3 conn conf $ server "Warp HTTP/3"
-            -- HTTP/0.9 has no GOAWAY: the draining does not wait for an
-            -- HQ connection, which is closed when the server stops.
+            -- HQ is HTTP/0.9 over QUIC (e.g. ALPN "hq-interop"), used to test
+            -- QUIC interoperability.  HTTP/0.9 has no GOAWAY: the draining
+            -- does not wait for an HQ connection, which is closed when the
+            -- server stops.
             | otherwise ->
                 E.bracket_ (counting (-1)) (counting 1) $ HQ.run conn conf $ server "Warp HQ"
   where
     counting n = atomically $ modifyTVar' (activeVar drn) (+ n)
-#if MIN_VERSION_http3(0,2,0)
     -- GOAWAY once the server is stopping, then the requests taken are
     -- answered and the connection ends.
     runH3 c f s = H3.runGracefully c f s $ readTVar (drainingVar drn) >>= check
-#elif MIN_VERSION_http3(0,1,10)
-    runH3 = H3.runWith $ readTVar (drainingVar drn) >>= check
-#else
-    runH3 = H3.run
-#endif
