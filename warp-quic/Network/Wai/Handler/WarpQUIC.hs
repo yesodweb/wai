@@ -1,4 +1,5 @@
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | WAI handler for HTTP/3 based on QUIC.
@@ -94,7 +95,7 @@ drainingBy settings drn server = do
 -- server ends, before the draining thread is killed.  The thread only
 -- waits in STM, so one second is plenty.
 drainerGrace :: Int
-drainerGrace = 1000000
+drainerGrace = 1_000_000
 
 -- | Converts seconds to microseconds, clamped so that the result does not
 -- overflow on 32 bits.  warp has the same function, but does not export
@@ -102,8 +103,8 @@ drainerGrace = 1000000
 toMicros :: Int -> Int
 toMicros sec
     | sec <= 0 = 0
-    | sec >= maxBound `div` 1000000 = maxBound
-    | otherwise = sec * 1000000
+    | sec >= maxBound `div` 1_000_000 = maxBound
+    | otherwise = sec * 1_000_000
 
 -- | Handing the action that stops the QUIC server to whoever installs
 --   shutdown handlers for this warp.
@@ -123,6 +124,17 @@ toMicros sec
 -- what is left.  The waiting is done by the draining thread of
 -- 'drainingBy', so the caller, which may be stopping other servers too, is
 -- not held up.
+--
+-- A successor may bind the same port while this server drains.  Which of
+-- the two sockets receives then depends on the platform (measured):
+--
+-- * Linux (@SO_REUSEADDR@), and macOS (@SO_REUSEPORT@) for a specific
+--   address: the successor receives everything.  The connections here can
+--   still send GOAWAY but hear nothing back, so the draining ends with
+--   'settingsGracefulShutdownTimeout'.
+--
+-- * macOS for a wildcard address: this server keeps receiving, new
+--   connections included, until its sockets are closed.
 stoppableBy :: Settings -> Draining -> QUICSettings -> QUICSettings
 #if MIN_VERSION_quic(0,3,15)
 stoppableBy settings drn quicsettings =

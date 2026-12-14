@@ -5,7 +5,7 @@
 Breaking changes:
 
 * Only `QUICSettings`, `runQUIC`, `runQUICSocket` and `runQUICSockets` are
-  exported.
+  exported from `Network.Wai.Handler.WarpQUIC`.
 
 Other changes:
 
