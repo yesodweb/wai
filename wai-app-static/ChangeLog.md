@@ -1,5 +1,12 @@
 # wai-app-static changelog
 
+## 3.2.1.1
+
+* Linking the `warp` executable with the threaded runtime, which
+  time-manager 0.3.0 and later require.  Without it, `warp` reset every
+  connection.
+  [#1186](https://github.com/yesodweb/wai/pull/1186)
+
 ## 3.2.1
 
 * Removing the dependency to "crypton".
