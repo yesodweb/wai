@@ -11,10 +11,12 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Foreign.ForeignPtr (withForeignPtr)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (plusPtr)
+import System.Mem (getAllocationCounter)
 
 import Network.Socket
 import qualified Network.Socket.ByteString as NSB
 import Network.Socket.BufferPool
+import Network.Socket.BufferPool.Buffer (mallocBS)
 import Test.Hspec (Spec, describe, hspec, it, shouldBe, shouldReturn)
 
 main :: IO ()
@@ -39,6 +41,16 @@ spec = do
             -- previous buffer.
             _ <- withBufferPool pool $ blitBuffer otherData
             got `shouldBe` wantData
+
+    describe "mallocBS" $ do
+        -- GHC must count the buffers, or dead ones do not bring a major
+        -- collection closer.  The allocation counter of a thread goes down
+        -- by what it allocates on the GHC heap.
+        it "allocates buffers that GHC counts" $ do
+            before <- getAllocationCounter
+            mapM_ (\_ -> mallocBS 16384) [1 .. 100 :: Int]
+            after <- getAllocationCounter
+            (before - after >= 100 * 16384) `shouldBe` True
 
     describe "tryWithBufferPool" $ do
         it "returns the filled prefix when the filler fills" $ do
