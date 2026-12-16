@@ -269,7 +269,7 @@ getSessionManager TLSSettings{..} = case tlsSessionManagerConfig of
     Just config -> SM.newSessionManager config
 
 -- | Running 'Application' with 'TLSSettings' and 'Settings' using
---   specified 'Socket', which has to be listening, as with
+--   specified 'Socket', which has to be listening, like the 'Socket' of
 --   'runSettingsSocket'.
 runTLSSocket :: TLSSettings -> Settings -> Socket -> Application -> IO ()
 runTLSSocket tlsset set sock app = do
@@ -661,7 +661,7 @@ attachConn = attachConnWith 1_000_000
 
 -- | 'attachConn' giving close_notify the microseconds given.  With warp
 --   3.5.0 and later the number is not used: close_notify gives up with
---   warp's send, as the connection's other writes do.
+--   warp's send, like the connection's other writes.
 attachConnWith
     :: Int
     -> SockAddr
@@ -822,7 +822,7 @@ plainHTTP TLSSettings{..} set s bs0 = case onInsecure of
         -- FIXME: Content-Length:
         -- FIXME: TLS/<version>
 #if MIN_VERSION_warp(3,5,0)
-        -- Given up on as warp's sends are.
+        -- Gives up like warp's sends.
         giveUp <- readTVarIO $ connSendGiveUp cc
         let send bs = sendAllWith s bs giveUp >>= either (\_ -> throwIO TimeoutThread) return
 #else

@@ -199,8 +199,8 @@ data ConnContext = ConnContext
     , connHandedOver :: TVar Bool
     -- ^ Whether the connection has been handed over to the http2 library,
     -- which drains the connection with GOAWAY when the server shuts down.
-    -- After the handover, a receive no longer stops on the shutdown, as a
-    -- receive does for HTTP\/1.1.
+    -- After the handover, a receive no longer stops on the shutdown, unlike
+    -- a receive for HTTP\/1.1.
     }
 
 -- This function isn't used nor exported...

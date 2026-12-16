@@ -117,8 +117,8 @@ spec = describe "graceful shutdown" $ do
         -- The thread records itself, so between the accept loop reserving a
         -- place for the thread and the thread being scheduled there is
         -- nothing to kill.  A 'settingsFork' which does not schedule the
-        -- thread immediately -- as the reporter of #1126 sets -- makes the
-        -- window wide.
+        -- thread immediately, such as the one the reporter of #1126 uses,
+        -- makes the window wide.
         servingNow <- newEmptyMVar
         forked <- newEmptyMVar
         let app _ respond = do
@@ -264,7 +264,7 @@ spec = describe "graceful shutdown" $ do
         connect client $
             SockAddrInet (fromIntegral testPort) (tupleToHostAddress (127, 0, 0, 1))
         pure client
-    -- Settings which record each exception reported, as shown.
+    -- Settings which record the 'show' of each exception reported.
     recordingShown thrown =
         setOnException $ \_ e -> atomicModifyIORef' thrown $ \es -> (show e : es, ())
     -- The application answers without reading the body.  warp then reads

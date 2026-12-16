@@ -58,7 +58,7 @@ runServerUntil end = do
         takeMVar outcome
 
 -- Runs a server whose connections come from an accept action given by the
--- caller, as the documentation of 'setAccept' shows, so that a test can
+-- caller, following the documentation of 'setAccept', so that a test can
 -- make accept() fail with any errno.  Returns how the server ended.
 runAcceptUntil
     :: (Socket -> IO (Socket, SockAddr))

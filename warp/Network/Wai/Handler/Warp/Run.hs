@@ -127,8 +127,8 @@ socketConnection set cc s = (`E.onException` close s) $ do
             | ioeGetErrorType e == InvalidArgument = return ""
             | otherwise = E.throwIO e
 
-    -- sendfile() gives up on 'connSendGiveUp' as 'sendall' and 'sendmany'
-    -- do.
+    -- sendfile() gives up on 'connSendGiveUp', like 'sendall' and
+    -- 'sendmany'.
     sendfile writeBufferRef fid offset len hook headers = do
         writeBuffer <- readIORef writeBufferRef
         giving $ sendFileWith s writeBuffer sendall fid offset len hook headers
@@ -216,8 +216,8 @@ data GiveUp
     | -- | The watchdog timed the connection out.
       TimedOut
 
--- | Returns the 'STM' action which a receive gives up on, as
--- 'makeWatchedRecv' does, for a connection which receives in another
+-- | Returns the 'STM' action which a receive gives up on, the one which
+-- 'makeWatchedRecv' uses, for a connection which receives in another
 -- way, for example with TLS's @recvDataWith@.  Call 'watchedGiveUp' for
 -- each receive, because 'connRecvGiveUp' changes.
 --
@@ -548,9 +548,9 @@ acceptConnection set listener getConnMaker app counter ii fdRef = do
     -- has been handed its exception back.  See #1126.
     -- 'stopAfter' only sends the kills, so the killed threads get
     -- 'killedThreadsGrace' to finish before the caches which the threads
-    -- may use are torn down.  A connection which takes longer, as an HTTP/2
-    -- connection may for the 5 seconds of http2, is not waited for, as an
-    -- application resisting a kill never was.
+    -- may use are torn down.  A connection which takes longer, such as an
+    -- HTTP/2 connection which http2 may drain for 5 seconds, is not waited
+    -- for; warp never waited for an application resisting a kill either.
     flip (T.stopAfter (threadManager counter)) (\_ -> void $ waitForZeroFor counter killedThreadsGrace) $ do
         void $ E.mask_ acceptLoop
         -- Nothing is waiting on the listening socket any more, so it can be

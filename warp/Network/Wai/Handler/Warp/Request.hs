@@ -80,8 +80,8 @@ recvRequest
 recvRequest firstRequest settings conn cc ii th addr src transport = do
     let wd = connWatchdog cc
     -- When the shutdown stops a request before the request is fully
-    -- received, warp ends the connection as at the end of a keep-alive
-    -- connection, without blaming the peer: warp sends no 400.
+    -- received, warp ends the connection like a keep-alive connection
+    -- which ends, without blaming the peer: warp sends no 400.
     hdrlines <-
         headerLines (settingsMaxTotalHeaderLength settings) firstRequest src
             `catch` \e -> case e of
