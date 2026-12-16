@@ -2,6 +2,15 @@
 
 ## 3.5.0
 
+Deprecated:
+
+* `runSettingsConnectionMakerSecure`: use
+  `runSettingsConnectionMakerSecureWith` instead.
+* `settingsAccept` and `setAccept`: use `runSettingsConnectionMaker`,
+  or `runSettingsConnectionMakerSecureWith` instead.
+* `setManager`: warp uses only `settingsTimeout`.
+* `pauseTimeout`: does nothing.
+
 Breaking changes:
 
 * `runSettings` and friends rethrow when `accept()` fails for a reason
@@ -17,15 +26,6 @@ Breaking changes:
 * After `settingsGracefulShutdownTimeout`, warp kills the remaining
   connections and waits up to two more seconds for the killed threads to
   finish.
-
-Deprecated:
-
-* `runSettingsConnectionMakerSecure`: use
-  `runSettingsConnectionMakerSecureWith` instead.
-* `settingsAccept` and `setAccept`: use `runSettingsConnectionMaker`,
-  or `runSettingsConnectionMakerSecureWith` instead.
-* `setManager`: warp uses only `settingsTimeout`.
-* `pauseTimeout`: does nothing.
 
 Requires `http2-5.5`, `time-manager-0.5.3`, `simple-sendfile-0.2.34` and `network-3.2.16`.
 
