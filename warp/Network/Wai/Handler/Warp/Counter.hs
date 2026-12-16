@@ -79,10 +79,11 @@ waitForDecreased (Counter tm) = do
 decreaseWait :: Int
 decreaseWait = 1_000_000
 
--- | Serves a connection on a thread made by the fork specified.  The
--- connection is counted before the fork, not when the thread starts:
--- the accept loop does not wait for the thread, and 'waitForZero' must
--- not take an accepted connection for a finished one.
+-- | Makes a thread with 'settingsFork', which is passed as the second
+-- argument, to serve a connection.  The connection is counted before the
+-- fork, not when the thread starts.  Counted by the thread, it could be
+-- missed by a 'waitForZero' running before the thread starts, and the
+-- server would stop without serving it.
 forkConnection
     :: Counter
     -> (((forall x. IO x -> IO x) -> IO ()) -> IO ())
