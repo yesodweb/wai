@@ -104,7 +104,7 @@ spec = do
                         Nothing -> expectationFailure "the server was not refused within 5 seconds"
 
     describe "a listener that goes away" $ do
-        it "ends the accept loop quietly when the socket is closed on purpose" $ do
+        it "ends the accept loop without an exception when the socket is closed on purpose" $ do
             r <- runServerUntil $ \_ closeListenSocket -> closeListenSocket
             case r of
                 Right () -> return ()
@@ -114,7 +114,7 @@ spec = do
         -- mighttpd2 4.0.10 closes its listening sockets rather than running
         -- what 'setInstallShutdownHandler' hands it.  Waiting on a closed
         -- descriptor means the same thing as being told to stop.
-        it "ends the accept loop quietly when the caller closes the socket itself" $ do
+        it "ends the accept loop without an exception when the caller closes the socket itself" $ do
             r <- runServerUntil $ \sock _ -> close sock
             case r of
                 Right () -> return ()

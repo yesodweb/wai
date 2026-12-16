@@ -360,7 +360,7 @@ makeListener set socket = do
   where
     -- Checked where network supports AcceptConn, that is, everywhere but
     -- macOS.  A closed socket is left to the accept loop, which ends
-    -- quietly on a closed socket.
+    -- without an exception on a closed socket.
     isListening
         | isSupportedSocketOption AcceptConn =
             ((/= 0) <$> getSocketOption socket AcceptConn) `E.catch` \e ->
@@ -370,8 +370,8 @@ makeListener set socket = do
     -- Closing the listening socket is how a server was stopped before there
     -- was anything to tell, and callers that do it are still out there. It
     -- means the same thing the shutdown handler means: stop accepting.
-    -- Ending the loop quietly is what happened before, and 'closeListener'
-    -- closing an already-closed socket is no error.
+    -- Ending the loop without an exception is what happened before, and
+    -- 'closeListener' closing an already-closed socket is no error.
     closedAsStopped = E.handle $ \e ->
         if isClosedSocketError e then return Nothing else E.throwIO e
 

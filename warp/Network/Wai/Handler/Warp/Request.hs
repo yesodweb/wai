@@ -85,8 +85,8 @@ recvRequest firstRequest settings conn cc ii th addr src transport = do
     hdrlines <-
         headerLines (settingsMaxTotalHeaderLength settings) firstRequest src
             `catch` \e -> case e of
-                ConnectionClosedByPeer -> rethrowQuietlyIfDown e
-                IncompleteHeaders -> rethrowQuietlyIfDown e
+                ConnectionClosedByPeer -> endIfShuttingDown e
+                IncompleteHeaders -> endIfShuttingDown e
                 _ -> throwIO e
     (method, unparsedPath, path, query, httpversion, hdr) <-
         parseHeaderLines hdrlines
@@ -131,7 +131,7 @@ recvRequest firstRequest settings conn cc ii th addr src transport = do
                 }
     return (req, remainingRef, idxhdr, rbodyFlush)
   where
-    rethrowQuietlyIfDown e = do
+    endIfShuttingDown e = do
         down <- isShuttingDown settings
         if down then throwIO NoKeepAliveRequest else throwIO e
 

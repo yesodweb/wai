@@ -143,7 +143,7 @@ spec = describe "graceful shutdown" $ do
             timeout 2_000_000 (takeMVar servingNow) `shouldReturn` Nothing
             close client
 
-    it "ends a request cut short by the shutdown quietly, with no 400" $ do
+    it "ends a request cut short by the shutdown with no report and no 400" $ do
         stopSlot <- newEmptyMVar
         thrown <- newIORef []
         let settings =
@@ -164,7 +164,7 @@ spec = describe "graceful shutdown" $ do
                 readIORef thrown `shouldReturn` []
                 close client
 
-    describe "ends the rest of a body cut short by the shutdown quietly" $ do
+    describe "ends the rest of a body cut short by the shutdown with no report" $ do
         let header = "POST / HTTP/1.1\r\nHost: localhost\r\n"
         it "with a content length" $
             bodyCutShort id $ header <> "Content-Length: 100\r\n\r\n0123456789"

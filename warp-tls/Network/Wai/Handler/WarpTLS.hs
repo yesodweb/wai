@@ -520,8 +520,9 @@ httpOverTls TLSSettings{..} set s bs0 params =
         mconn <- timeout (timeoutMicros set) $ do
 #endif
 #if MIN_VERSION_warp(3,5,0)
-            -- A handshake ended by the shutdown is a quiet end, as a first
-            -- read ended by it is: tls reports it as a failed handshake.
+            -- tls reports a handshake ended by the shutdown as a failed
+            -- handshake.  Throw 'TimeoutThread' instead, like the first read
+            -- above, so that warp does not display it by default.
             TLS.handshake ctx `E.catch` \e -> do
                 down <- atomically $ currentShuttingDownStateSTM ss
                 if down then throwIO TimeoutThread else throwIO (e :: TLS.TLSException)
