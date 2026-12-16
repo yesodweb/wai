@@ -72,10 +72,12 @@ sendFileWith
     -> STM a
     -> IO (Either a ())
 #ifdef SENDFILEFD
-sendFileWith s _ _ fid off len act hdr giveUp = case fileIdFd fid of
+sendFileWith s _ _ fid off len act hdr giveUp =
+    sendIt (fileIdFd fid) (PartOfFile off len) act hdr giveUp
+  where
     -- settingsFdCacheDuration is 0
-    Nothing -> sendfileWithHeaderWith s (fileIdPath fid) (PartOfFile off len) act hdr giveUp
-    Just fd -> sendfileFdWithHeaderWith s fd (PartOfFile off len) act hdr giveUp
+    sendIt Nothing = sendfileWithHeaderWith s $ fileIdPath fid
+    sendIt (Just fd) = sendfileFdWithHeaderWith s fd
 #else
 sendFileWith _ wbuf send fid off len act hdr _ =
     Right <$> readSendFile wbuf send fid off len act hdr
