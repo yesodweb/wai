@@ -235,9 +235,10 @@ processRequest settings ii conn app th istatus src req mremainingRef idxhdr next
     -- the number of cores is small.
     Conc.yield
 
-    -- When the shutdown, not the peer, cuts the rest of a body short, warp
-    -- closes the connection without a report, as for a request cut short.
-    let quietIfDown act =
+    -- During the shutdown, a receive given up on reads as the end of input,
+    -- so flushing the rest of the body throws 'ConnectionClosedByPeer'
+    -- though the peer did nothing.  Then close the connection unreported.
+    let closeIfShuttingDown act =
             act `catch` \e -> case e of
                 ConnectionClosedByPeer -> do
                     down <- isShuttingDown settings
@@ -247,7 +248,7 @@ processRequest settings ii conn app th istatus src req mremainingRef idxhdr next
         then -- If there is an unknown or large amount of data to still be read
         -- from the request body, simple drop this connection instead of
         -- reading it all in to satisfy a keep-alive request.
-            quietIfDown $ case settingsMaximumBodyFlush settings of
+            closeIfShuttingDown $ case settingsMaximumBodyFlush settings of
                 Nothing -> do
                     flushEntireBody nextBodyFlush
                     return ReuseConnection
