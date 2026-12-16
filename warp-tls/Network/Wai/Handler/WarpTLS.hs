@@ -413,9 +413,10 @@ mkConn tlsset set cc s params = (`E.onException` unsafeClose s) $ do
     -- The socket is closed on any way out but a connection: Warp's
     -- bracket does not have it until this has returned.  A client that
     -- connected and sent nothing used to leave it open until GC.
-    -- Given up on once the server is shutting down, as warp's reads are:
-    -- a client which connected and said nothing is not waited for.  Both
-    -- ends are quiet ones, which warp does not display.
+    -- Like warp's reads, the first read gives up on the timeout or on the
+    -- shutdown.  In the shutdown case, a client which connected and said
+    -- nothing is not waited for.  Either way 'TimeoutThread' is thrown,
+    -- which warp does not display by default.
     ebs <- recvFirstBS $ timedOutSTM (connWatchdog cc) <|> shuttingDown
     case ebs of
       Left () -> throwIO TimeoutThread
