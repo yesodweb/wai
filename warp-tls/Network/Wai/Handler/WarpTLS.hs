@@ -572,8 +572,9 @@ httpOverTls TLSSettings{..} set s bs0 params =
             { TLS.backendFlush = return ()
 #if MIN_VERSION_network(3,1,1)
             , TLS.backendClose = do
-                -- As a plain connection waits for a peer's FIN: by the
-                -- protocol, and not at all for 0.
+                -- Waits for a peer's FIN like a plain connection: for the
+                -- graceful close timeout of HTTP/1 or HTTP/2, and not at all
+                -- for 0.
                 isH2 <- I.readIORef h2
                 let tm
                         | isH2 = settingsGracefulCloseTimeout2 set
