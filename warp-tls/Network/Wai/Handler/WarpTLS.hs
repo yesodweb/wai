@@ -541,14 +541,15 @@ httpOverTls TLSSettings{..} set s bs0 params =
           Nothing -> throwIO IncompleteHeaders
           Just conn -> return conn
 #endif
+    wrappedRecvN recvN n = recvN n `E.catch` \e ->
 #if MIN_VERSION_warp(3,5,0)
-    -- A receive given up on reaches tls as an exception, not as the
-    -- peer's EOF, so that close_notify can still be sent.
-    wrappedRecvN recvN n = handle (\e -> case E.fromException e of
-        Just RecvGivenUp -> throwIO e
-        Nothing -> throughAsync (return "") e) $ recvN n
+        -- A receive given up on reaches tls as an exception, not as the
+        -- peer's EOF, so that close_notify can still be sent.
+        case E.fromException e of
+            Just RecvGivenUp -> throwIO e
+            Nothing -> throughAsync (return "") e
 #else
-    wrappedRecvN recvN n = handle (throughAsync (return "")) $ recvN n
+        throughAsync (return "") e
 #endif
     -- A peer which does not read is why a timed-out connection is
     -- closed, so close_notify is given a quarter of the timeout, at most
