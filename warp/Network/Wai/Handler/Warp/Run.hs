@@ -117,8 +117,10 @@ socketConnection set cc s = (`E.onException` close s) $ do
             }
   where
     receive' bufferPool ss =
-        E.handle handler (makeWatchedRecv s bufferPool ss cc)
-            `E.catch` \RecvGivenUp -> return ""
+        makeWatchedRecv s bufferPool ss cc
+            `E.catches` [ E.Handler handler
+                        , E.Handler $ \RecvGivenUp -> return ""
+                        ]
       where
         handler :: E.IOException -> IO ByteString
         handler e
