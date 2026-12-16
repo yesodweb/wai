@@ -22,8 +22,8 @@ Deprecated:
 
 * `runSettingsConnectionMakerSecure`: use
   `runSettingsConnectionMakerSecureWith` instead.
-* `settingsAccept` and `setAccept`: use `runSettingsConnectionMaker`
-  instead.
+* `settingsAccept` and `setAccept`: use `runSettingsConnectionMaker`,
+  or `runSettingsConnectionMakerSecureWith` instead.
 * `setManager`: warp uses only `settingsTimeout`.
 * `pauseTimeout`: does nothing.
 

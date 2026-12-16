@@ -242,7 +242,7 @@ data Settings = Settings
     -- @since 3.4.21
     }
 
-{-# DEPRECATED settingsAccept "warp ignores the accept action; use runSettingsConnectionMaker instead, as the documentation of setAccept shows" #-}
+{-# DEPRECATED settingsAccept "warp ignores the accept action; use runSettingsConnectionMaker or runSettingsConnectionMakerSecureWith instead, as the documentation of setAccept shows" #-}
 
 -- | Specify usage of the PROXY protocol.
 data ProxyProtocol

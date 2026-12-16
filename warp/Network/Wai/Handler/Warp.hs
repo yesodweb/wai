@@ -468,7 +468,7 @@ setFork fork' s = s{settingsFork = fork'}
 -- @since 3.3.24
 setAccept :: (Socket -> IO (Socket, SockAddr)) -> Settings -> Settings
 setAccept accept' s = s{settingsAccept = accept'}
-{-# DEPRECATED setAccept "warp ignores the accept action; use runSettingsConnectionMaker instead, as the documentation of setAccept shows" #-}
+{-# DEPRECATED setAccept "warp ignores the accept action; use runSettingsConnectionMaker or runSettingsConnectionMakerSecureWith instead, as the documentation of setAccept shows" #-}
 
 -- | Do not use the PROXY protocol.
 --
