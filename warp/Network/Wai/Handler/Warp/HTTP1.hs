@@ -119,6 +119,9 @@ http1server
 http1server settings ii conn cc transport app addr th istatus src =
     loop FirstRequest `catch` handler
   where
+    isRecvGivenUp e = case fromException e of
+        Just RecvGivenUp -> True
+        Nothing -> False
     handler e
         -- See comment below referencing
         -- https://github.com/yesodweb/wai/issues/618
@@ -159,9 +162,9 @@ http1server settings ii conn cc transport app addr th istatus src =
                 nextBodyFlush
                 `catch` \e -> do
                     -- A kill or 'RecvGivenUp' is not a failure of the
-                    -- request, so 'settingsOnException' does not report
-                    -- the exception.
-                    when (isAsyncException e) $ throwIO e
+                    -- request: rethrow it without 'settingsOnException',
+                    -- and 'handler' above ends the connection.
+                    when (isAsyncException e || isRecvGivenUp e) $ throwIO e
                     settingsOnException settings (Just req) e
                     -- Don't throw the error again to prevent calling settingsOnException twice.
                     return CloseConnection
