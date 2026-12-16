@@ -27,8 +27,7 @@ Deprecated:
 * `setManager`: warp uses only `settingsTimeout`.
 * `pauseTimeout`: does nothing.
 
-Requires http2 5.5, time-manager 0.5.3, simple-sendfile 0.2.34 and network
-3.2.16.
+Requires `http2-5.5`, `time-manager-0.5.3`, `simple-sendfile-0.2.34` and `network-3.2.16`.
 
 Other changes:
 
