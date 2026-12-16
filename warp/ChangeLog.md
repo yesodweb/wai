@@ -2,12 +2,37 @@
 
 ## 3.5.0
 
-Breaking change: `runSettings` and friends rethrow when `accept()` fails for
-a reason the listening socket will keep giving, where they used to hand the
-caller the `()` a graceful shutdown returns.  `sendFile` and `readSendFile`
-take a `WriteBuffer`, and `runSettingsConnectionMakerSecure` is deprecated in
-favour of `runSettingsConnectionMakerSecureWith`.
+Deprecated:
 
+* `runSettingsConnectionMakerSecure`: use
+  `runSettingsConnectionMakerSecureWith` instead.
+* `settingsAccept` and `setAccept`: use `runSettingsConnectionMaker`,
+  or `runSettingsConnectionMakerSecureWith` instead.
+* `setManager`: warp uses only `settingsTimeout`.
+* `pauseTimeout`: does nothing.
+
+Breaking changes:
+
+* `runSettings` and friends rethrow when `accept()` fails for a reason
+  which the listening socket will keep giving, instead of returning the
+  `()` which a graceful shutdown returns.
+* `sendFile` and `readSendFile` take a `WriteBuffer`.
+* `runSettingsConnectionMakerSecure` and
+  `runSettingsConnectionMakerSecureWith` take a `ConnMaker`, which closes
+  the accepted socket when warp makes no connection from the socket.
+* warp ignores `settingsAccept` and accepts with network's `acceptWith`.
+* A receive stopped by the shutdown or the timeout throws `RecvGivenUp`
+  instead of returning the end of input.
+* After `settingsGracefulShutdownTimeout`, warp kills the remaining
+  connections and waits up to two more seconds for the killed threads to
+  finish.
+
+Requires `http2-5.5`, `time-manager-0.5.3`, `simple-sendfile-0.2.34` and `network-3.2.16`.
+
+Other changes:
+
+* warp, warp-tls: stop by event polling, and give warp a ConnMaker.
+  [#1185](https://github.com/yesodweb/wai/pull/1185)
 * warp: send GOAWAY on HTTP/2 connections when stopping.
   [#1169](https://github.com/yesodweb/wai/pull/1169)
 * warp: evaluate an entity-tag in If-Range.

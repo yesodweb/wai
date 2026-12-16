@@ -24,7 +24,7 @@ import Data.Word8 (_0, _comma, _cr, _lf, _space, _tab, isDigit)
 #ifdef MIN_VERSION_crypton_x509
 import Data.X509
 #endif
-import Control.Exception (Exception, throwIO)
+import Control.Exception (Exception, catch, throwIO)
 import qualified Network.HTTP.Types as H
 import Network.Socket (SockAddr)
 import Network.Wai
@@ -42,6 +42,7 @@ import Network.Wai.Handler.Warp.Imports hiding (readInt)
 import Network.Wai.Handler.Warp.RequestHeader
 import Network.Wai.Handler.Warp.Settings (
     Settings,
+    isShuttingDown,
     settingsMaxTotalHeaderLength,
     settingsNoParsePath,
  )
@@ -78,7 +79,15 @@ recvRequest
     -- Body producing action used for flushing the request body
 recvRequest firstRequest settings conn cc ii th addr src transport = do
     let wd = connWatchdog cc
-    hdrlines <- headerLines (settingsMaxTotalHeaderLength settings) firstRequest src
+    -- When the shutdown stops a request before the request is fully
+    -- received, warp ends the connection like a keep-alive connection
+    -- which ends, without blaming the peer: warp sends no 400.
+    hdrlines <-
+        headerLines (settingsMaxTotalHeaderLength settings) firstRequest src
+            `catch` \e -> case e of
+                ConnectionClosedByPeer -> endIfShuttingDown e
+                IncompleteHeaders -> endIfShuttingDown e
+                _ -> throwIO e
     (method, unparsedPath, path, query, httpversion, hdr) <-
         parseHeaderLines hdrlines
     let idxhdr = indexRequestHeader hdr
@@ -121,6 +130,10 @@ recvRequest firstRequest settings conn cc ii th addr src transport = do
                 , requestSendEarlyHints = \_ -> pure ()
                 }
     return (req, remainingRef, idxhdr, rbodyFlush)
+  where
+    endIfShuttingDown e = do
+        down <- isShuttingDown settings
+        if down then throwIO NoKeepAliveRequest else throwIO e
 
 ----------------------------------------------------------------
 

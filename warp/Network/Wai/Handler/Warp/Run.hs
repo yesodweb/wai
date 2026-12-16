@@ -41,10 +41,12 @@ import Network.Socket (
     fdSocket,
 #endif
     getSocketName,
+    getSocketOption,
     isClosedSocketError,
+    isSupportedSocketOption,
     isTransientAcceptError,
     unsafeClose,
-    withReadable,
+    acceptWith,
     setSocketOption,
     withSocketsDo,
  )
@@ -58,7 +60,6 @@ import System.Environment (lookupEnv)
 import System.IO.Error (ioeGetErrorType)
 import qualified System.ThreadManager as T
 import qualified System.TimeManager as T
-import System.Timeout (timeout)
 
 import Network.Wai.Handler.Warp.Buffer (createWriteBuffer)
 import Network.Wai.Handler.Warp.Counter
@@ -69,7 +70,7 @@ import Network.Wai.Handler.Warp.HTTP1 (http1)
 import Network.Wai.Handler.Warp.HTTP2 (http2)
 import Network.Wai.Handler.Warp.HTTP2.Types (isHTTP2)
 import Network.Wai.Handler.Warp.Imports hiding (readInt)
-import Network.Wai.Handler.Warp.SendFile (sendFile)
+import Network.Wai.Handler.Warp.SendFile (sendFileWith)
 import Network.Wai.Handler.Warp.Settings
 import Network.Wai.Handler.Warp.ShuttingDown (writeShuttingDown)
 import Network.Wai.Handler.Warp.Types
@@ -80,7 +81,7 @@ import Network.Wai.Handler.Warp.Watchdog
 -- (N.B. make sure the 'Settings' have an initialized 'ServerState' to guarantee
 -- a graceful shutdown)
 socketConnection :: Settings -> ConnContext -> Socket -> IO Connection
-socketConnection set cc s = do
+socketConnection set cc s = (`E.onException` close s) $ do
     (ss, _) <- makeServerState set
     bufferPool <- newBufferPool 2048 16384
     writeBuffer <- createWriteBuffer 16384
@@ -89,7 +90,7 @@ socketConnection set cc s = do
     mysa <- getSocketName s
     return
         Connection
-            { connSendMany = Sock.sendMany s
+            { connSendMany = sendmany
             , connSendAll = sendall
             , connSendFile = sendfile writeBufferRef
 #if MIN_VERSION_network(3,1,1)
@@ -116,28 +117,27 @@ socketConnection set cc s = do
             }
   where
     receive' bufferPool ss =
-        E.handle handler $ makeWatchedRecv s bufferPool ss cc
+        makeWatchedRecv s bufferPool ss cc
+            `E.catches` [ E.Handler handler
+                        , E.Handler $ \RecvGivenUp -> return ""
+                        ]
       where
         handler :: E.IOException -> IO ByteString
         handler e
             | ioeGetErrorType e == InvalidArgument = return ""
             | otherwise = E.throwIO e
 
+    -- sendfile() gives up on 'connSendGiveUp', like 'sendall' and
+    -- 'sendmany'.
     sendfile writeBufferRef fid offset len hook headers = do
         writeBuffer <- readIORef writeBufferRef
-        sendFile
-            s
-            writeBuffer
-            sendall
-            fid
-            offset
-            len
-            hook
-            headers
+        giving $ sendFileWith s writeBuffer sendall fid offset len hook headers
 
     -- A send gives up on 'connSendGiveUp' rather than waiting for the
     -- last resort, which does not reach a send on Windows.
-    sendall bs = do
+    sendall bs = giving $ Sock.sendAllWith s bs
+    sendmany bss = giving $ Sock.sendManyWith s bss
+    giving send = do
         giveUp <- readTVarIO $ connSendGiveUp cc
         E.handleJust
             ( \e ->
@@ -146,7 +146,7 @@ socketConnection set cc s = do
                     else Nothing
             )
             E.throwIO
-            (Sock.sendAllWith s bs giveUp)
+            (send giveUp)
             >>= either (\_ -> E.throwIO T.TimeoutThread) return
 
 -- | The state warp keeps for one connection.  It is made before the
@@ -157,30 +157,35 @@ socketConnection set cc s = do
 -- @since 3.5.0
 newConnContext :: Settings -> IO ConnContext
 newConnContext set = do
-    wd <- newConnWatchdog $ settingsTimeout set * 1_000_000
+    wd <- newConnWatchdog $ secondsToMicros $ settingsTimeout set
     appsInProgress <- newTVarIO 0
     sendGiveUp <- newTVarIO $ timedOutSTM wd
     recvGiveUp <- newTVarIO retry
+    handedOver <- newTVarIO False
     return
         ConnContext
             { connWatchdog = wd
             , connAppsInProgress = appsInProgress
             , connSendGiveUp = sendGiveUp
             , connRecvGiveUp = recvGiveUp
+            , connHandedOver = handedOver
             }
 
 -- | Create a 'Recv' which stops receiving when the server is shutting down
 -- and no 'Application' is still using this 'Socket'.
 --
--- Nothing is closed and no thread is interrupted to make it return: the
--- read and the shutdown are waited for at once, inside 'receiveWith'.
+-- The 'Recv' returns without closing anything or interrupting a thread:
+-- 'receiveWith' waits for the read and for the shutdown at the same time.
 makeGracefulRecv :: Socket -> BufferPool -> ServerState -> TVar Int -> Recv
 makeGracefulRecv sock pool ss appsInProgress =
-    makeGracefulRecvWith sock pool ss appsInProgress retry retry
+    makeGracefulRecvWith sock pool ss appsInProgress retry (return ()) retry (return "")
 
--- | 'makeGracefulRecv' which also gives up when the 'Watchdog' decides
--- that the connection timed out, by throwing 'T.TimeoutThread', and ends
--- as at end of input when 'connRecvGiveUp' fires.
+-- | Creates a 'Recv' like 'makeGracefulRecv' which also throws
+-- 'T.TimeoutThread' when the 'Watchdog' times the connection out.  When the
+-- shutdown or 'connRecvGiveUp' stops a receive, the 'Recv' throws
+-- 'RecvGivenUp' instead of returning the end of input: a TLS backend would
+-- take @""@ for the peer's EOF and not send close_notify.  The 'connRecv'
+-- of a plain connection turns 'RecvGivenUp' into @""@.
 --
 -- The timeout is composed with the socket readiness in a single STM
 -- transaction, so a receiving thread is never killed from outside
@@ -196,27 +201,76 @@ makeWatchedRecv sock pool ss cc = do
         ss
         (connAppsInProgress cc)
         (timedOutSTM $ connWatchdog cc)
+        (readTVar (connHandedOver cc) >>= check . not)
         giveUp
+        (E.throwIO RecvGivenUp)
 
-data GiveUp = ShuttingDown | TimedOut
+-- | Why a receive on a connection gave up.
+--
+-- @since 3.5.0
+data GiveUp
+    = -- | The server is shutting down, or 'connRecvGiveUp' fired.
+      --   'makeGracefulRecv' then returns the end of input, and
+      --   'makeWatchedRecv' throws 'RecvGivenUp'.
+      ShuttingDown
+    | -- | The watchdog timed the connection out.
+      TimedOut
 
-makeGracefulRecvWith
-    :: Socket -> BufferPool -> ServerState -> TVar Int -> STM () -> STM () -> Recv
-makeGracefulRecvWith sock pool ss appsInProgress timedOut giveUp = do
-    r <- receiveWith sock pool $
-        -- when shutting down or told to give up
-        ((checkShutdown <|> giveUp) $> ShuttingDown)
+-- | Returns the 'STM' action which a receive gives up on, the one which
+-- 'makeWatchedRecv' uses, for a connection which receives in another
+-- way, for example with TLS's @recvDataWith@.  Call 'watchedGiveUp' for
+-- each receive, because 'connRecvGiveUp' changes.
+--
+-- @since 3.5.0
+watchedGiveUp :: ServerState -> ConnContext -> IO (STM GiveUp)
+watchedGiveUp ss cc = do
+    giveUp <- readTVarIO $ connRecvGiveUp cc
+    return $
+        gracefulGiveUp
+            ss
+            (connAppsInProgress cc)
+            (timedOutSTM $ connWatchdog cc)
+            (readTVar (connHandedOver cc) >>= check . not)
+            giveUp
+
+-- | The arguments are those of 'makeGracefulRecvWith'.
+gracefulGiveUp
+    :: ServerState -> TVar Int -> STM () -> STM () -> STM () -> STM GiveUp
+gracefulGiveUp ss appsInProgress timedOut notHandedOver giveUp =
+    -- when shutting down or when 'connRecvGiveUp' fires
+    ((checkShutdown <|> giveUp) $> ShuttingDown)
         <|>
-        -- when the watchdog gave up on this connection
+        -- when the watchdog times the connection out
         (timedOut $> TimedOut)
-    case r of
-        Left ShuttingDown -> return ""
-        Left TimedOut -> E.throwIO T.TimeoutThread
-        Right bs -> return bs
   where
     checkShutdown = do
+        notHandedOver
         check =<< currentShuttingDownStateSTM ss
         check . (<= 0) =<< readTVar appsInProgress
+
+makeGracefulRecvWith
+    :: Socket
+    -> BufferPool
+    -> ServerState
+    -> TVar Int
+    -- ^ The number of applications in progress on the connection: the
+    -- shutdown stops the receive only when there is none
+    -> STM ()
+    -- ^ Succeeds when the watchdog times the connection out
+    -> STM ()
+    -- ^ Succeeds while the connection is not handed over to the http2
+    -- library: the shutdown stops the receive only then
+    -> STM ()
+    -- ^ Succeeds when the receive has to give up ('connRecvGiveUp')
+    -> Recv
+    -- ^ Run when the shutdown or the give-up stops the receive
+    -> Recv
+makeGracefulRecvWith sock pool ss appsInProgress timedOut notHandedOver giveUp givenUp = do
+    r <- receiveWith sock pool $ gracefulGiveUp ss appsInProgress timedOut notHandedOver giveUp
+    case r of
+        Left ShuttingDown -> givenUp
+        Left TimedOut -> E.throwIO T.TimeoutThread
+        Right bs -> return bs
 
 -- | Run an 'Application' on the given port.
 -- This calls 'runSettings' with 'defaultSettings'.
@@ -261,8 +315,8 @@ runSettings set app =
 -- a thread out of a wait by closing the file descriptor under it, which is
 -- what 'GHC.Conc.closeFdWith' is for, and the IO manager that provides it
 -- is not the only one there will be.  So the loop waits for the socket and
--- for the shutdown at once and ends on whichever comes first; the socket is
--- closed after it, by which time nothing is waiting on it.
+-- for the shutdown at the same time and ends on whichever comes first; the
+-- socket is closed after the loop, when nothing waits on the socket.
 data Listener = Listener
     { acceptOrStop :: IO (Maybe (Socket, SockAddr))
     -- ^ Accepts a connection.  'Nothing' instead once the server has been
@@ -289,43 +343,53 @@ instance E.Exception AcceptStopped
 
 makeListener :: Settings -> Socket -> IO Listener
 makeListener set socket = do
+    listening <- isListening
+    unless listening $
+        E.throwIO $
+            -- Not 'InvalidArgument', which network takes for a closed socket.
+            IOError Nothing IllegalOperation "Warp" "the socket is not listening" Nothing Nothing
     stopping <- newTVarIO False
     settingsInstallShutdownHandler set $ atomically $ writeTVar stopping True
     return
         Listener
             { acceptOrStop = closedAsStopped $ do
-                r <- withReadable socket (told stopping) $ settingsAccept set socket
+                r <- acceptWith socket (told stopping)
                 return $ either (const Nothing) Just r
             , closeListener = unsafeClose socket
             }
   where
+    -- Checked where network supports AcceptConn, that is, everywhere but
+    -- macOS.  A closed socket is left to the accept loop, which ends
+    -- without an exception on a closed socket.
+    isListening
+        | isSupportedSocketOption AcceptConn =
+            ((/= 0) <$> getSocketOption socket AcceptConn) `E.catch` \e ->
+                if isClosedSocketError e then return True else E.throwIO e
+        | otherwise = return True
     told stopping = check =<< readTVar stopping
     -- Closing the listening socket is how a server was stopped before there
     -- was anything to tell, and callers that do it are still out there. It
     -- means the same thing the shutdown handler means: stop accepting.
-    -- Ending the loop quietly is what happened before, and 'closeListener'
-    -- closing an already-closed socket is no error.
+    -- Ending the loop without an exception is what happened before, and
+    -- 'closeListener' closing an already-closed socket is no error.
     closedAsStopped = E.handle $ \e ->
         if isClosedSocketError e then return Nothing else E.throwIO e
 
--- Closing the listening socket is how a server was stopped before there was
--- anything to tell, and callers that do it are still out there.  Waiting on
--- a descriptor that has been closed is an EBADF, under whichever name the IO
--- manager gives it, and it means the same thing the shutdown handler means:
--- stop accepting.  Ending the loop quietly is what happened before, and
--- 'closeListener' closing an already-closed socket is no error.
---
--- 'acceptNewConnection' says the same of the EBADF from accept() itself.
 -- | This installs a shutdown handler for the given socket and runs the
 -- default connection setup action, which handles plain (non-cipher) HTTP.
--- Running the handler stops the server accepting, closes the listening
--- socket, and gracefully shuts the live connections down.
+-- Calling the action handed to the handler stops the server accepting,
+-- closes the listening socket, and gracefully shuts the live connections
+-- down.
 --
 -- The supplied socket can be a Unix named socket, which
 -- can be used when reverse HTTP proxying into your application.
 --
 -- Note that the 'settingsPort' will still be passed to 'Application's via the
 -- 'serverPort' record.
+--
+-- The socket has to be listening.  Except on macOS, a socket which is not
+-- listening is refused with an 'IOError'.  On macOS, network cannot tell,
+-- and the server waits on the socket for ever.
 runSettingsSocket :: Settings -> Socket -> Application -> IO ()
 runSettingsSocket oldSettings socket app = do
     listener <- makeListener oldSettings socket
@@ -333,16 +397,18 @@ runSettingsSocket oldSettings socket app = do
     runSettingsConnectionMakerSecureWith
         newSettings
         listener
-        (first (\mk cc -> (,TCP) <$> mk cc) <$> getConnMaker listener newSettings)
+        (getConnMaker listener newSettings)
         app
   where
     getConnMaker listener set = do
         macc <- acceptOrStop listener
         (s, sa) <- maybe (E.throwIO AcceptStopped) return macc
-        setSocketCloseOnExec s
-        -- NoDelay causes an error for AF_UNIX.
-        setSocketOption s NoDelay 1 `E.catch` throughAsync (return ())
-        return (\cc -> socketConnection set cc s, sa)
+        (`E.onException` close s) $ do
+            setSocketCloseOnExec s
+            -- NoDelay causes an error for AF_UNIX.
+            setSocketOption s NoDelay 1 `E.catch` throughAsync (return ())
+        let mk cc = (,TCP) <$> socketConnection set cc s
+        return (ConnMaker mk (close s), sa)
 
 -- | The connection setup action would be expensive. A good example
 -- is initialization of TLS.
@@ -355,12 +421,13 @@ runSettingsSocket oldSettings socket app = do
 -- @since 1.3.5
 runSettingsConnection
     :: Settings -> IO (Connection, SockAddr) -> Application -> IO ()
-runSettingsConnection set getConn app = runSettingsConnectionMaker set getConnMaker app
+runSettingsConnection set getConn app = runSettingsConnectionMakerSecure set getConnMaker app
   where
     getConnMaker = do
         (conn, sa) <- getConn
         -- Already made, so there is nothing for the context to be used by.
-        return (const $ return conn, sa)
+        let abandon = connClose conn `E.finally` (readIORef (connWriteBuffer conn) >>= bufFree)
+        return (ConnMaker (const $ return (conn, TCP)) abandon, sa)
 
 -- | This modifies the connection maker so that it returns 'TCP' for 'Transport'
 -- (i.e. plain HTTP) then calls 'runSettingsConnectionMakerSecure'.  A
@@ -373,7 +440,10 @@ runSettingsConnectionMaker
 runSettingsConnectionMaker x y =
     runSettingsConnectionMakerSecure x (toTCP <$> y)
   where
-    toTCP = first (\mk cc -> (,TCP) <$> mk cc)
+    -- A connection maker of this type gives warp nothing to close when
+    -- warp never makes the connection, so the garbage collector closes
+    -- the socket, as before.
+    toTCP = first (\mk -> ConnMaker (\cc -> (,TCP) <$> mk cc) (return ()))
 
 ----------------------------------------------------------------
 
@@ -389,7 +459,7 @@ runSettingsConnectionMaker x y =
 -- @since 2.1.4
 runSettingsConnectionMakerSecure
     :: Settings
-    -> IO (ConnContext -> IO (Connection, Transport), SockAddr)
+    -> IO (ConnMaker, SockAddr)
     -> Application
     -> IO ()
 runSettingsConnectionMakerSecure set = runSettingsConnectionMakerSecureWith set noListener
@@ -405,7 +475,7 @@ runSettingsConnectionMakerSecure set = runSettingsConnectionMakerSecureWith set 
 runSettingsConnectionMakerSecureWith
     :: Settings
     -> Listener
-    -> IO (ConnContext -> IO (Connection, Transport), SockAddr)
+    -> IO (ConnMaker, SockAddr)
     -> Application
     -> IO ()
 runSettingsConnectionMakerSecureWith oldSettings listener getConnMaker app = do
@@ -427,9 +497,9 @@ withII set action =
                     let ii = InternalInfo tm dc fdc fic
                     action ii
   where
-    !fdCacheDurationInMicroseconds = settingsFdCacheDuration set * 1_000_000
-    !fdFileInfoDurationInMicroseconds = settingsFileInfoCacheDuration set * 1_000_000
-    !timeoutInMicroseconds = settingsTimeout set * 1_000_000
+    !fdCacheDurationInMicroseconds = secondsToMicros $ settingsFdCacheDuration set
+    !fdFileInfoDurationInMicroseconds = secondsToMicros $ settingsFileInfoCacheDuration set
+    !timeoutInMicroseconds = secondsToMicros $ settingsTimeout set
     withTimeoutManager f = case settingsManager set of
         Just tm -> f tm
         Nothing ->
@@ -454,7 +524,7 @@ withII set action =
 acceptConnection
     :: Settings
     -> Listener
-    -> IO (ConnContext -> IO (Connection, Transport), SockAddr)
+    -> IO (ConnMaker, SockAddr)
     -> Application
     -> Counter
     -> InternalInfo
@@ -476,7 +546,12 @@ acceptConnection set listener getConnMaker app counter ii fdRef = do
     -- Warp forks a thread per connection and nothing else owns them, so
     -- without this they go on running after the caller of 'runSettings'
     -- has been handed its exception back.  See #1126.
-    flip (T.stopAfter (threadManager counter)) (const $ return ()) $ do
+    -- 'stopAfter' only sends the kills, so the killed threads get
+    -- 'killedThreadsGrace' to finish before the caches which the threads
+    -- may use are torn down.  A connection which takes longer, such as an
+    -- HTTP/2 connection which http2 may drain for 5 seconds, is not waited
+    -- for; warp never waited for an application resisting a kill either.
+    flip (T.stopAfter (threadManager counter)) (\_ -> void $ waitForZeroFor counter killedThreadsGrace) $ do
         void $ E.mask_ acceptLoop
         -- Nothing is waiting on the listening socket any more, so it can be
         -- closed and the port left to a successor rather than held for as
@@ -501,8 +576,8 @@ acceptConnection set listener getConnMaker app counter ii fdRef = do
         mx <- acceptNewConnection
         case mx of
             Nothing -> return ()
-            Just (mkConn, addr) -> do
-                fork set mkConn addr app counter ii
+            Just (maker, addr) -> do
+                fork set maker addr app counter ii
                 acceptLoop
 
     -- The maker throws this when the server has been asked to stop, which
@@ -522,7 +597,13 @@ acceptConnection set listener getConnMaker app counter ii fdRef = do
                 let getErrno (Errno cInt) = cInt
                     isErrno err = ioe_errno e == Just (getErrno err)
                     isFdExhaustion = isErrno eMFILE
+#if WINDOWS
+                    -- closesocket() gives an accept() blocked on the socket
+                    -- WSAEINTR, which network takes for a closed socket.
+                    isIntentionallyClosedSocket = isErrno eBADF || isClosedSocketError e
+#else
                     isIntentionallyClosedSocket = isErrno eBADF
+#endif
                 -- isTransientAcceptError is about one queued connection
                 -- rather than about the listening socket, and says which
                 -- errno those are. The connection has left the queue by
@@ -537,12 +618,14 @@ acceptConnection set listener getConnMaker app counter ii fdRef = do
                    | isFdExhaustion -> do
                         handleFdExhaustion e
                         acceptNewConnection'
-                     -- A graceful shutdown ends this loop by closing the
-                     -- listening socket, and that always arrives here as
-                     -- EBADF: 'close' replaces the descriptor with -1 before
-                     -- closing it, so every later accept() is handed -1 and
-                     -- fails that way. Matching EBADF alone therefore cannot
-                     -- miss a deliberate shutdown.
+                     -- A connection maker without a listener
+                     -- ('noListener') stops when the caller closes the
+                     -- accepting socket, which arrives here as EBADF:
+                     -- 'close' replaces the descriptor with -1 before
+                     -- closing the descriptor, so every later accept()
+                     -- gets -1 and fails with EBADF (on Windows, also as
+                     -- WSAEINTR).  The socket of a 'Listener' ends in
+                     -- 'closedAsStopped' instead.
                    | isIntentionallyClosedSocket -> do
                         resetFdExhaustion fdRef
                         settingsOnException set Nothing $ E.toException e
@@ -570,23 +653,31 @@ acceptConnection set listener getConnMaker app counter ii fdRef = do
         when (fdExhaustion /= FdExhausted) $
             settingsOnException set Nothing $ E.toException e
         hasDecreased <- waitForDecreased counter
-        -- If we get 'NoConnections', that means the file
-        -- descriptor exhaustion is outside of our control.
-        -- We flag it so that 'settingsOnException' doesn't get
-        -- called until the exhaustion issue is resolved.
-        when (hasDecreased == NoConnections) $ setFdExhaustion fdRef
+        -- Unless a connection ended, the exhaustion goes on: caused
+        -- outside of warp ('NoConnections'), or by warp's connections still
+        -- open after a second ('StillOpen').  The flag keeps
+        -- 'settingsOnException' from being called again until the
+        -- exhaustion is resolved.
+        when (hasDecreased /= HasDecreased) $ setFdExhaustion fdRef
+
+-- | Microseconds for which the connection threads killed by 'T.stopAfter'
+-- are waited for.  The bound is arbitrary: a killed thread normally ends
+-- immediately, and the bound only keeps a thread which resists the kill
+-- from holding the server up.
+killedThreadsGrace :: Int
+killedThreadsGrace = 2_000_000
 
 -- Fork a new worker thread for this connection maker, and ask for a
 -- function to unmask (i.e., allow async exceptions to be thrown).
 fork
     :: Settings
-    -> (ConnContext -> IO (Connection, Transport))
+    -> ConnMaker
     -> SockAddr
     -> Application
     -> Counter
     -> InternalInfo
     -> IO ()
-fork set mkConn addr app counter ii = do
+fork set ConnMaker{makeConnection, abandonConnection} addr app counter ii = do
     -- The connection is counted from here rather than from the thread
     -- below.  The accept loop does not wait for that thread to be
     -- scheduled, so counting there leaves a window in which the connection
@@ -594,11 +685,13 @@ fork set mkConn addr app counter ii = do
     -- counter.
     -- Eta-expanded so that GHC 9.0, which lacks deep subsumption, accepts
     -- 'runConnection' at the rank-2 type.
-    forkConnection counter (settingsFork set) (\unmask -> runConnection unmask)
+    -- 'abandonConnection' closes the accepted socket when the thread never
+    -- runs: when the fork fails, or when the server stops first.
+    forkConnection counter (settingsFork set) (\unmask -> runConnection unmask) abandonConnection
   where
     runConnection unmask = do
         tid <- myThreadId
-        cc <- newConnContext set
+        cc <- newConnContext set `E.onException` abandonConnection
         -- Call the user-supplied on exception code if any
         -- exceptions are thrown.
         --
@@ -621,7 +714,7 @@ fork set mkConn addr app counter ii = do
                 -- A connection maker which throws must close what it
                 -- accepted itself: there is no connection here to close.
                 withWatchdog (connWatchdog cc) (E.throwTo tid T.TimeoutThread) $
-                    E.bracket (mkConn cc) (cleanUp cc) (serve unmask cc)
+                    E.bracket (makeConnection cc) (cleanUp cc) (serve unmask cc)
 
     -- What is said while closing, close_notify say, waits no longer than
     -- the watchdog gives a timed-out connection to finish by itself.
@@ -635,7 +728,7 @@ fork set mkConn addr app counter ii = do
     -- A quarter of the timeout, at most a second, and a second for none.
     closeTimeout
         | settingsTimeout set <= 0 = 1_000_000
-        | otherwise = min 1_000_000 $ settingsTimeout set * 250_000
+        | otherwise = min 1_000_000 $ secondsToMicros (settingsTimeout set) `shiftR` 2
 
     -- An HTTP/2 connection is handed on to the http2 library, which
     -- supervises it from there ('Warp.HTTP2.http2'), so what is watched
@@ -748,9 +841,8 @@ gracefulShutdown set counter = do
         Nothing ->
             waitForZero counter
         (Just seconds) ->
-            void (timeout (seconds * microsPerSecond) (waitForZero counter))
+            void $ waitForZeroFor counter $ secondsToMicros seconds
   where
-    microsPerSecond = 1_000_000
     setShuttingDown =
         case settingsServerState set of
             Nothing -> pure ()

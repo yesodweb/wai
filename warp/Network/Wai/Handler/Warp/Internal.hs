@@ -41,6 +41,8 @@ module Network.Wai.Handler.Warp.Internal (
     -- * Connection
     Connection (..),
     ConnContext (..),
+    ConnMaker (..),
+    RecvGivenUp (..),
     newConnContext,
     socketConnection,
 
@@ -48,6 +50,8 @@ module Network.Wai.Handler.Warp.Internal (
     Recv,
     makeGracefulRecv,
     makeWatchedRecv,
+    watchedGiveUp,
+    GiveUp (..),
     RecvBuf,
 
     -- ** Buffer
@@ -63,6 +67,7 @@ module Network.Wai.Handler.Warp.Internal (
     FileId (..),
     SendFile,
     sendFile,
+    sendFileWith,
     readSendFile,
 
     -- * Version
