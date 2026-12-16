@@ -84,8 +84,8 @@ http2 settings ii conn cc transport app peersa _th bs = do
         -- The http2 library says what to give up on through
         -- 'connSendGiveUp', which the sends of the connection read.
         sendBSWith frame giveUp = do
-            locked <- atomically $ (True <$ takeTMVar sendLock) `orElse` (False <$ giveUp)
-            if not locked
+            gotLock <- atomically $ (True <$ takeTMVar sendLock) `orElse` (False <$ giveUp)
+            if not gotLock
                 then return $ Left ()
                 else (`E.finally` atomically (putTMVar sendLock ())) $ do
                     -- Replaces 'connSendGiveUp' for this send only, and
