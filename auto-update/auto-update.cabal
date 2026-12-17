@@ -1,5 +1,5 @@
 name:                auto-update
-version:             0.2.8
+version:             0.2.9
 synopsis:            Efficiently run periodic, on-demand actions
 description:         API docs and the README are available at <http://www.stackage.org/package/auto-update>.
 homepage:            https://github.com/yesodweb/wai
@@ -40,6 +40,7 @@ test-suite spec
                    Control.ReaperSpec
   hs-source-dirs:  test
   type:            exitcode-stdio-1.0
+  ghc-options:     -threaded
   build-depends:   base, auto-update, exceptions, hspec, retry, HUnit
   build-tool-depends: hspec-discover:hspec-discover
   default-language:    Haskell2010
