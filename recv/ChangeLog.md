@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-* `mallocBS` takes buffers with `mallocPlainForeignPtrBytes`, not `malloc`
+* `mallocBS` takes buffers with `mallocByteString`, not `malloc`
   with a finalizer.  GHC now counts the bytes, so dead receive buffers
   bring a major collection closer and are freed, instead of piling up
   outside the heap until one happens to run.
