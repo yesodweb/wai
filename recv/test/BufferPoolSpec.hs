@@ -16,7 +16,6 @@ import System.Mem (getAllocationCounter)
 import Network.Socket
 import qualified Network.Socket.ByteString as NSB
 import Network.Socket.BufferPool
-import Network.Socket.BufferPool.Buffer (mallocBS)
 import Test.Hspec (Spec, describe, hspec, it, shouldBe, shouldReturn)
 
 main :: IO ()
