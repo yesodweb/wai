@@ -8,12 +8,11 @@ module Network.Socket.BufferPool.Buffer (
 ) where
 
 import qualified Data.ByteString as BS
-import Data.ByteString.Internal (ByteString (..))
+import Data.ByteString.Internal (ByteString (..), mallocByteString)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Foreign.ForeignPtr
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (castPtr, plusPtr)
-import GHC.ForeignPtr (mallocPlainForeignPtrBytes)
 
 import Network.Socket.BufferPool.Types
 
@@ -98,7 +97,7 @@ withForeignBuffer (PS ps s l) f = withForeignPtr ps $ \p -> f (castPtr p `plusPt
 -- | Allocating a byte string.
 mallocBS :: Int -> IO ByteString
 mallocBS size = do
-    fptr <- mallocPlainForeignPtrBytes size
+    fptr <- mallocByteString size
     return $ PS fptr 0 size
 {-# INLINE mallocBS #-}
 
