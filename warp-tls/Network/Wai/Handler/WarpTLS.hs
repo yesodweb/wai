@@ -486,7 +486,11 @@ httpOverTls TLSSettings{..} set s bs0 params =
     makeConn `onException` unsafeClose s
   where
     makeConn = do
-        pool <- newBufferPool 2048 16384
+        -- A full TLS record fits in one fresh buffer, so 'recvN' does
+        -- not have to join pieces: a 5-byte header and at most
+        -- 16 KiB + 2048 bytes of ciphertext in TLS 1.2 (RFC 5246),
+        -- 16 KiB + 256 in TLS 1.3 (RFC 8446).
+        pool <- newBufferPool 2048 (16384 + 2048 + 5)
 #if MIN_VERSION_warp(3,5,0)
         (ss, _) <- makeServerState set
         let recv = makeWatchedRecv s pool ss cc
