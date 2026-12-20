@@ -29,7 +29,8 @@ jobs:
           - "windows-latest"
         stack: ["latest"]
         resolver:
-          - "nightly" # 9.12
+          - "nightly" # 9.14
+          - "lts-25" #  9.12
           - "lts-24" #  9.10
           - "lts-23" #  9.8
           - "lts-22" #  9.6
@@ -46,7 +47,11 @@ jobs:
           GHC_VERSION="9.12"
           case "${{ matrix.resolver }}" in
             "nightly")
+              GHC_VERSION="9.14"
               STACKYAML="stack-nightly.yaml"
+              ;;
+            "lts-25")
+              STACKYAML="stack-lts-25.yaml"
               ;;
             "lts-24")
               GHC_VERSION="9.10"

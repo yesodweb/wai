@@ -1,4 +1,6 @@
 resolver: nightly
+# GHC 9.14: wai-http2-extra is left out because its test needs doctest,
+# which needs ghc-paths (https://github.com/simonmar/ghc-paths/issues/38).
 packages:
   - ./auto-update
   - ./mime-types
@@ -9,7 +11,6 @@ packages:
   - ./wai-conduit
   - ./wai-extra
   - ./wai-frontend-monadcgi
-  - ./wai-http2-extra
   - ./wai-websockets
   - ./warp
   - ./warp-quic
@@ -23,6 +24,8 @@ nix:
     - fcgi
     - zlib
 extra-deps:
+  - cgi-3001.5.2.0
+  - xhtml-3000.4.1.0
   - network-control-0.2.0
   - http-semantics-0.5.0
   - http2-5.5.0
