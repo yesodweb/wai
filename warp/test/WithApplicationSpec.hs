@@ -3,7 +3,10 @@
 module WithApplicationSpec where
 
 import Control.Exception
+import qualified Data.ByteString as BS
 import Network.HTTP.Types
+import Network.Socket
+import Network.Socket.ByteString (recv, sendAll)
 import Network.Wai
 import System.Environment
 import System.Process
@@ -39,14 +42,19 @@ spec = do
     describe "testWithApplication" $ do
         it "propagates exceptions from the server to the executing thread" $ do
             let mkApp = return $ \_request _respond -> throwIO $ ErrorCall "foo"
-            testWithApplicationSettings
-                silentSettings
-                mkApp
-                ( \port -> do
-                    readProcess "curl" ["-s", "localhost:" ++ show port] ""
-                )
+            -- Not curl: with WinIO, readProcess interrupted by the exception
+            -- can stay blocked after curl has exited.
+            testWithApplicationSettings silentSettings mkApp httpGet
                 `shouldThrow` (errorCall "foo")
   where
+    httpGet port = bracket (socket AF_INET Stream defaultProtocol) close $ \sock -> do
+        connect sock $
+            SockAddrInet (fromIntegral port) (tupleToHostAddress (127, 0, 0, 1))
+        sendAll sock "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        let loop acc = do
+                bs <- recv sock 4096
+                if BS.null bs then return (BS.concat (reverse acc)) else loop (bs : acc)
+        loop []
     -- So that we don't muddy the test result screen.
     -- (normally, 'defaultSettings' use 'defaultOnException', sending to 'stderr')
     silentSettings = setOnException (\_ _ -> pure ()) defaultSettings
