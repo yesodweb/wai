@@ -76,7 +76,9 @@ import Control.Exception (
  )
 import qualified Control.Exception as E
 import Control.Monad (guard, void)
+#if !MIN_VERSION_warp(3,5,0) || !MIN_VERSION_tls(2,6,4)
 import Data.Bits (shiftR)
+#endif
 import qualified Data.ByteString as S
 import qualified Data.ByteString.Lazy as L
 import qualified Data.IORef as I
@@ -96,7 +98,9 @@ import Network.Socket (
 #if MIN_VERSION_warp(3,4,21)
 import Network.Socket (unsafeGracefulClose)
 #endif
+#if !MIN_VERSION_warp(3,5,0) || !MIN_VERSION_tls(2,6,4)
 import Network.Socket.BufferPool
+#endif
 import Network.Socket.ByteString (recvWith, sendAllWith)
 #if !MIN_VERSION_warp(3,5,0)
 import Network.Socket.ByteString (sendAll)
@@ -269,8 +273,8 @@ getSessionManager TLSSettings{..} = case tlsSessionManagerConfig of
     Just config -> SM.newSessionManager config
 
 -- | Running 'Application' with 'TLSSettings' and 'Settings' using
---   specified 'Socket', which has to be listening, like the 'Socket' of
---   'runSettingsSocket'.
+-- specified 'Socket', which has to be listening, like the 'Socket' of
+-- 'runSettingsSocket'.
 runTLSSocket :: TLSSettings -> Settings -> Socket -> Application -> IO ()
 runTLSSocket tlsset set sock app = do
 #if MIN_VERSION_warp(3,4,18)
@@ -382,7 +386,8 @@ getter tlsset set listener _sock params = do
     (s, sa) <- maybe (throwIO AcceptStopped) return macc
 #if MIN_VERSION_warp(3,5,0)
     setSocketCloseOnExec s `onException` unsafeClose s
-    -- Closed without a handshake if warp never makes the connection.
+    -- warp closes the socket without a handshake if warp never makes the
+    -- connection.
     return (ConnMaker (\cc -> mkConn tlsset set cc s params) (unsafeClose s), sa)
 #else
     setSocketCloseOnExec s
@@ -406,24 +411,26 @@ mkConn
     -> params
     -> IO (Connection, Transport)
 #if MIN_VERSION_warp(3,5,0)
--- Warp starts this connection's watchdog before it calls this, so the
--- handshake is supervised like the rest of the connection, and the first
--- read gives up by itself once the watchdog decides it timed out.
+-- Warp starts the watchdog of the connection before calling 'mkConn', so
+-- the watchdog supervises the handshake like the rest of the connection,
+-- and the first read gives up when the watchdog times the connection out.
 mkConn tlsset set cc s params = (`E.onException` unsafeClose s) $ do
-    -- The socket is closed on any way out but a connection: Warp's
-    -- bracket does not have it until this has returned.  A client that
-    -- connected and sent nothing used to leave it open until GC.
+    -- 'mkConn' closes the socket on every exit except a successful return,
+    -- because warp's bracket takes the socket only after 'mkConn' returns.
     -- Like warp's reads, the first read gives up on the timeout or on the
     -- shutdown.  In the shutdown case, a client which connected and said
     -- nothing is not waited for.  Either way 'TimeoutThread' is thrown,
     -- which warp does not display by default.
-    ebs <- recvFirstBS $ timedOutSTM (connWatchdog cc) <|> shuttingDown
+    -- 'runTLSSocket'' has put the server state in the settings, so
+    -- 'makeServerState' returns that state and makes no new one.
+    (ss, _) <- makeServerState set
+    ebs <- recvFirstBS $ timedOutSTM (connWatchdog cc) <|> shuttingDownSTM ss
     case ebs of
       Left () -> throwIO TimeoutThread
       Right bs -> switch bs
 #else
 mkConn tlsset set s params = do
-    -- The first read is given up on when the deadline passes, rather than
+    -- The first read gives up when the deadline passes, instead of being
     -- interrupted by 'timeout': an asynchronous exception does not reach a
     -- thread blocked in a socket call on Windows.
     expired <- registerDelay $ timeoutMicros set
@@ -433,17 +440,9 @@ mkConn tlsset set s params = do
       Right bs -> switch bs
 #endif
   where
-#if MIN_VERSION_warp(3,5,0)
-    shuttingDown = maybe retry (\ss -> currentShuttingDownStateSTM ss >>= check) $ getServerState set
-#endif
     recvFirstBS giveUp =
-        (recvWith s 4096 giveUp `E.catch` resetIsEOF)
+        resetIsEOF (recvWith s 4096 giveUp)
             `onException` unsafeClose s
-    -- What streaming-commons' safeRecv did for us: a connection reset is
-    -- the end of the connection, not an error to report.
-    resetIsEOF e
-        | ioeGetErrorType e == ResourceVanished = return $ Right ""
-        | otherwise = E.throwIO (e :: E.IOException)
     switch firstBS
         | S.null firstBS = unsafeClose s >> throwIO ClientClosedConnectionPrematurely
 #if MIN_VERSION_warp(3,5,0)
@@ -462,6 +461,65 @@ isAsyncException e =
         Just (E.SomeAsyncException _) -> True
         Nothing -> False
 
+#if MIN_VERSION_warp(3,5,0)
+-- | Throws v'TimeoutThread' for 'Left', which a function ending with
+-- "With" returns when the watchdog or the shutdown stops the call.
+timedOutOnLeft :: Either a b -> IO b
+timedOutOnLeft = either (\_ -> throwIO TimeoutThread) return
+
+-- | Succeeds when the server is shutting down.
+shuttingDownSTM :: ServerState -> STM ()
+shuttingDownSTM ss = currentShuttingDownStateSTM ss >>= check
+
+#endif
+-- | Turns a connection reset into the end of input, the way
+-- streaming-commons' safeRecv did: the reset is not an error to report.
+resetIsEOF :: IO (Either a S.ByteString) -> IO (Either a S.ByteString)
+resetIsEOF =
+    E.handleJust
+        (\e -> if ioeGetErrorType e == ResourceVanished then Just () else Nothing)
+        (\_ -> return $ Right S.empty)
+
+-- | Throws 'ConnectionClosedByPeer' for a send to a peer which has reset
+-- the connection.
+vanishedIsClosed :: IO a -> IO a
+vanishedIsClosed =
+    E.handleJust
+        ( \e ->
+            if ioeGetErrorType e == ResourceVanished
+                then Just ConnectionClosedByPeer
+                else Nothing
+        )
+        throwIO
+
+#if MIN_VERSION_network(3,1,1)
+-- | Closes the socket under TLS like a plain connection of warp: waits
+-- for the peer's FIN for 'settingsGracefulCloseTimeout2' with HTTP/2,
+-- or 'settingsGracefulCloseTimeout1' otherwise.  With a timeout of 0, it
+-- closes without waiting.
+closeWaitingForFIN :: Settings -> I.IORef Bool -> Socket -> IO ()
+closeWaitingForFIN set h2 s = do
+    isH2 <- I.readIORef h2
+    let tm
+            | isH2 = settingsGracefulCloseTimeout2 set
+            | otherwise = settingsGracefulCloseTimeout1 set
+    if tm <= 0
+        then closer s
+        else gracefulCloser s tm `E.catch` throughAsync (return ())
+  where
+    gracefulCloser
+#if MIN_VERSION_warp(3,4,21)
+        | settingsUnsafeClose set = unsafeGracefulClose
+#endif
+        | otherwise = gracefulClose
+    closer
+#if MIN_VERSION_warp(3,4,21)
+        | settingsUnsafeClose set = unsafeClose
+#endif
+        | otherwise = close
+
+#endif
+
 throughAsync :: IO a -> SomeException -> IO a
 throughAsync action (SomeException e)
   | isAsyncException e = E.throwIO e
@@ -478,6 +536,110 @@ httpOverTls
     -> S.ByteString
     -> params
     -> IO (Connection, Transport)
+#if MIN_VERSION_warp(3,5,0) && MIN_VERSION_tls(2,6,4)
+-- The handshake, the receives, the sends and close_notify of tls give up
+-- on the same 'STM' actions as warp's own reads and writes.
+httpOverTls TLSSettings{..} set cc s bs0 params =
+    makeConn `onException` unsafeClose s
+  where
+    makeConn = do
+        -- The server state which 'runTLSSocket'' has put in the settings.
+        (ss, _) <- makeServerState set
+        leftover <- I.newIORef bs0
+        -- Whether ALPN chose HTTP/2.  'closeWaitingForFIN' reads it to decide
+        -- how long to wait for FIN.  The backend needs this before 'tlsConnection' makes the
+        -- 'connHTTP2' of the 'Connection'.
+        h2 <- I.newIORef False
+        let withBackend =
+                WithBackend
+                    (backend h2 leftover)
+                    (TLS.RecvWith $ recvNWith leftover)
+                    (TLS.SendWith sendWith')
+        ctx <- TLS.contextNew withBackend params
+        TLS.contextHookSetLogging ctx tlsLogging
+        -- A handshake which the watchdog or the shutdown stops is not
+        -- displayed, like a stopped first read.
+        TLS.handshakeWith ctx (timedOutSTM (connWatchdog cc) <|> shuttingDownSTM ss)
+            >>= timedOutOnLeft
+        TLS.getNegotiatedProtocol ctx >>= I.writeIORef h2 . (== Just "h2")
+        mysa <- getSocketName s
+        attachConnGivingUp ss cc mysa ctx
+    backend h2 leftover =
+        TLS.Backend
+            { TLS.backendFlush = return ()
+            , TLS.backendClose = closeWaitingForFIN set h2 s
+            , -- tls sends through 'TLS.backendSend' what a receive
+              -- provokes (a KeyUpdate answer, an alert), without an 'STM'
+              -- action to give up on.
+              TLS.backendSend = \bs -> do
+                giveUp <- readTVarIO $ connSendGiveUp cc
+                sendWith' bs giveUp >>= timedOutOnLeft
+            , -- tls does not use this while it receives with
+              -- 'TLS.RecvWith'.  It gives up like warp's reads, and also on
+              -- the timeout.
+              TLS.backendRecv = \n -> do
+                giveUp <- readTVarIO $ connRecvGiveUp cc
+                recvNWith leftover n (giveUp <|> timedOutSTM (connWatchdog cc))
+                    >>= either (\_ -> throwIO RecvGivenUp) return
+            }
+    -- Receives the bytes asked for, starting with the bytes warp read to
+    -- tell TLS from plain HTTP.  When the receive gives up, the bytes
+    -- already received are returned; a reset or EOF returns fewer bytes.
+    recvNWith :: I.IORef S.ByteString -> Int -> STM g -> IO (Either g S.ByteString)
+    recvNWith leftover n giveUp = do
+        buf <- I.atomicModifyIORef' leftover $ \b -> let (h, t) = S.splitAt n b in (t, h)
+        loop (S.length buf) [buf]
+      where
+        loop have acc
+            | have >= n = done acc
+            | otherwise = do
+                r <- resetIsEOF $ recvWith s (n - have) giveUp
+                case r of
+                    Left g
+                        | have == 0 -> return $ Left g
+                        | otherwise -> done acc
+                    Right bs
+                        | S.null bs -> done acc
+                        | otherwise -> loop (have + S.length bs) (bs : acc)
+        done = return . Right . S.concat . reverse
+    sendWith' :: S.ByteString -> STM g -> IO (Either g ())
+    sendWith' bs giveUp = vanishedIsClosed $ sendAllWith s bs giveUp
+
+-- | A 'TLS.Backend' with a receive and a send which give up on an 'STM'
+-- action.
+data WithBackend = WithBackend TLS.Backend TLS.RecvWith TLS.SendWith
+
+instance TLS.HasBackend WithBackend where
+    initializeBackend _ = return ()
+    getBackend (WithBackend b _ _) = b
+    getBackendRecvWith (WithBackend _ r _) = Just r
+    getBackendSendWith (WithBackend _ _ w) = Just w
+
+-- | Makes a 'Connection' like 'attachConn', whose receives and sends give
+-- up like warp's plain ones: receives on 'watchedGiveUp', and sends on
+-- 'connSendGiveUp'.  close_notify gives up on the timeout too.
+attachConnGivingUp
+    :: ServerState -> ConnContext -> SockAddr -> TLS.Context -> IO (Connection, Transport)
+attachConnGivingUp ss cc mysa ctx = tlsConnection mysa ctx sendData recv sendBye
+  where
+    sendData lbs = do
+        giveUp <- readTVarIO $ connSendGiveUp cc
+        TLS.sendDataWith ctx lbs giveUp >>= timedOutOnLeft
+    -- A receive stopped by the shutdown is the end of input to warp, and
+    -- tls can still send close_notify.
+    recv = do
+        giveUp <- watchedGiveUp ss cc
+        r <- TLS.recvDataWith ctx giveUp
+        case r of
+            Left ShuttingDown -> return S.empty
+            Left TimedOut -> throwIO TimeoutThread
+            Right bs -> return bs
+    -- A timed-out connection still tries to send close_notify, but gives
+    -- up as soon as the send would block.
+    sendBye = do
+        giveUp <- readTVarIO $ connSendGiveUp cc
+        TLS.byeWith ctx $ giveUp <|> timedOutSTM (connWatchdog cc)
+#else
 #if MIN_VERSION_warp(3,5,0)
 httpOverTls TLSSettings{..} set cc s bs0 params =
 #else
@@ -547,8 +709,8 @@ httpOverTls TLSSettings{..} set s bs0 params =
 #endif
     wrappedRecvN recvN n = recvN n `E.catch` \e ->
 #if MIN_VERSION_warp(3,5,0)
-        -- A receive given up on reaches tls as an exception, not as the
-        -- peer's EOF, so that close_notify can still be sent.
+        -- 'RecvGivenUp' reaches tls as an exception, not as the peer's EOF,
+        -- so that tls can still send close_notify.
         case E.fromException e of
             Just RecvGivenUp -> throwIO e
             Nothing -> throughAsync (return "") e
@@ -561,31 +723,11 @@ httpOverTls TLSSettings{..} set s bs0 params =
     byeTimeout
         | settingsTimeout set <= 0 = 1_000_000
         | otherwise = min 1_000_000 $ timeoutMicros set `shiftR` 2
-    gracefulCloser
-#if MIN_VERSION_warp(3,4,21)
-        | settingsUnsafeClose set = unsafeGracefulClose
-#endif
-        | otherwise = gracefulClose
-    closer
-#if MIN_VERSION_warp(3,4,21)
-        | settingsUnsafeClose set = unsafeClose
-#endif
-        | otherwise = close
     backend h2 send recvN =
         TLS.Backend
             { TLS.backendFlush = return ()
 #if MIN_VERSION_network(3,1,1)
-            , TLS.backendClose = do
-                -- Waits for a peer's FIN like a plain connection: for the
-                -- graceful close timeout of HTTP/1 or HTTP/2, and not at all
-                -- for 0.
-                isH2 <- I.readIORef h2
-                let tm
-                        | isH2 = settingsGracefulCloseTimeout2 set
-                        | otherwise = settingsGracefulCloseTimeout1 set
-                if tm <= 0
-                    then closer s
-                    else gracefulCloser s tm `E.catch` throughAsync (return ())
+            , TLS.backendClose = closeWaitingForFIN set h2 s
 #else
             , TLS.backendClose = close s
 #endif
@@ -593,21 +735,24 @@ httpOverTls TLSSettings{..} set s bs0 params =
             , TLS.backendRecv = recvN
             }
 #if MIN_VERSION_warp(3,5,0) && MIN_VERSION_tls(2,6,0)
-    -- A receive which 'bye' gives up on too, through what warp's recv
-    -- gives up on: answered then with bye's own give-up.
+    -- A receive which also gives up on the 'STM' action of 'bye', through
+    -- 'connRecvGiveUp'.  When 'bye' stops the receive, the result is the
+    -- value of the 'STM' action of 'bye'.
     recvNWith recvN = TLS.RecvWith $ \n stop -> do
         given <- newTVarIO Nothing
         let var = connRecvGiveUp cc
         -- Only this receive's give-up: one the http2 library left may
         -- have fired already, and bye's read would give up immediately.
         old <- readTVarIO var
-        -- A timed-out connection gives up here too, rather than throwing
-        -- TimeoutThread past bye, which would then send no close_notify.
+        -- A timed-out connection also gives up here, instead of throwing
+        -- 'TimeoutThread' through 'bye', which would then send no
+        -- close_notify.
         atomically $ writeTVar var $
             (stop >>= writeTVar given . Just) <|> timedOutSTM (connWatchdog cc)
         r <- E.try (recvN n) `E.finally` atomically (writeTVar var old)
-        -- Given up on by the shutdown or the timeout: tls 2.6.3 takes a
-        -- non-IO exception as a give-up too; an older one, only bye's own.
+        -- Stopped by the shutdown or the timeout: tls 2.6.3 and later also
+        -- take an exception other than 'IOException' as giving up, and
+        -- older versions take only the action of 'bye'.
 #if MIN_VERSION_tls(2,6,3)
         let gaveUpItself = throwIO RecvGivenUp
 #else
@@ -615,37 +760,32 @@ httpOverTls TLSSettings{..} set s bs0 params =
 #endif
         case r of
             Right bs -> return $ Right bs
-            -- Given up on by bye: bye's own give-up is what it is told.
+            -- Stopped by 'bye': 'bye' receives the value of its own action.
             Left RecvGivenUp -> readTVarIO given >>= maybe gaveUpItself (return . Left)
 #endif
 #if MIN_VERSION_warp(3,5,0)
-    -- Giving up on what warp says through 'connSendGiveUp', as its own
-    -- sends do, rather than waiting for the last resort, which does not
-    -- reach a send on Windows.
+    -- Gives up on 'connSendGiveUp' like warp's own sends, instead of
+    -- waiting for warp to kill the thread, which does not stop a send on
+    -- Windows.
     sendAllGivingUp sock bs = do
         giveUp <- readTVarIO $ connSendGiveUp cc
-        vanished (sendAllWith sock bs giveUp)
-            >>= either (\_ -> throwIO TimeoutThread) return
+        vanishedIsClosed (sendAllWith sock bs giveUp) >>= timedOutOnLeft
 #else
-    -- A plain send is a foreign call no asynchronous exception
-    -- reaches on Windows; this one waits in STM, so the timeout can.
-    sendAll' sock bs = vanished $ void (sendAllWith sock bs (retry :: STM ()))
+    -- On Windows, no asynchronous exception reaches a plain send, which
+    -- is a foreign call.  'sendAllWith' waits in STM, so the timeout
+    -- reaches the send.
+    sendAll' sock bs = vanishedIsClosed $ void (sendAllWith sock bs (retry :: STM ()))
 #endif
-    vanished =
-        E.handleJust
-            ( \e ->
-                if ioeGetErrorType e == ResourceVanished
-                    then Just ConnectionClosedByPeer
-                    else Nothing
-            )
-            throwIO
 
+#endif
+#if !MIN_VERSION_warp(3,5,0) || !MIN_VERSION_tls(2,6,4)
 -- | 'settingsTimeout' in microseconds, clamped not to overflow.
 timeoutMicros :: Settings -> Int
 timeoutMicros set = min (maxBound `div` 1_000_000) (settingsTimeout set) * 1_000_000
+#endif
 
-#if MIN_VERSION_warp(3,5,0) && MIN_VERSION_tls(2,6,0)
--- | A 'TLS.Backend' whose receive can also be given up on.
+#if MIN_VERSION_warp(3,5,0) && MIN_VERSION_tls(2,6,0) && !MIN_VERSION_tls(2,6,4)
+-- | A 'TLS.Backend' whose receive also gives up on an 'STM' action.
 data GivingUpBackend = GivingUpBackend TLS.Backend TLS.RecvWith
 
 instance TLS.HasBackend GivingUpBackend where
@@ -654,7 +794,8 @@ instance TLS.HasBackend GivingUpBackend where
     getBackendRecvWith (GivingUpBackend _ r) = Just r
 
 #endif
--- | Get "Connection" and "Transport" for a TLS connection that is already did the handshake.
+-- | Get "Connection" and "Transport" for a TLS connection that has already
+-- done the handshake.
 -- @since 3.4.7
 attachConn
     :: SockAddr
@@ -662,14 +803,20 @@ attachConn
 #if MIN_VERSION_warp(3,4,13) && !MIN_VERSION_warp(3,5,0)
     -> TVar Int
 #endif
-    -- Since Warp 3.5.0, it keeps what it needs for a connection beside the
-    -- 'Connection', so there is nothing of warp's to hand in here any more.
+    -- Since Warp 3.5.0, warp keeps the state of a connection beside the
+    -- 'Connection', so 'attachConn' takes nothing of warp's any more.
     -> IO (Connection, Transport)
-attachConn = attachConnWith 1_000_000
+attachConn = attachConnWith defaultByeTimeout
 
--- | 'attachConn' giving close_notify the microseconds given.  With warp
---   3.5.0 and later the number is not used: close_notify gives up with
---   warp's send, like the connection's other writes.
+-- | Microseconds which 'attachConn' gives close_notify: a peer which does
+-- not read could otherwise hold the close forever.
+defaultByeTimeout :: Int
+defaultByeTimeout = 1_000_000
+
+-- | Makes a 'Connection' like 'attachConn', giving close_notify the
+-- microseconds specified.  With warp 3.5.0 and later, the number is not
+-- used: close_notify gives up with warp's send, like the other writes of
+-- the connection.
 attachConnWith
     :: Int
     -> SockAddr
@@ -678,24 +825,49 @@ attachConnWith
     -> TVar Int
 #endif
     -> IO (Connection, Transport)
+-- With warp 3.4.13 up to 3.5.0, 'attachConnWith' also takes the apps in
+-- progress.
 #if MIN_VERSION_warp(3,5,0)
-attachConnWith _ mysa ctx = do
-#elif MIN_VERSION_warp(3,4,13)
-attachConnWith byeTimeout mysa ctx appsInProgress = do
+attachConnWith _ mysa ctx =
 #else
-attachConnWith byeTimeout mysa ctx = do
+attachConnWith byeTimeout mysa ctx =
+#endif
+    tlsConnection mysa ctx (TLS.sendData ctx) (TLS.recvData ctx) sendBye
+  where
+#if MIN_VERSION_warp(3,5,0)
+    sendBye = TLS.bye ctx
+#else
+    sendBye = void $ timeout byeTimeout $ TLS.bye ctx
+#endif
+
+-- | Makes the 'Connection' of a 'TLS.Context' which has done the
+-- handshake, with the functions specified for sending, receiving and
+-- sending close_notify.
+tlsConnection
+    :: SockAddr
+    -> TLS.Context
+    -> (L.ByteString -> IO ())
+    -> IO S.ByteString
+    -> IO ()
+#if MIN_VERSION_warp(3,4,13) && !MIN_VERSION_warp(3,5,0)
+    -> TVar Int
+#endif
+    -> IO (Connection, Transport)
+#if MIN_VERSION_warp(3,4,13) && !MIN_VERSION_warp(3,5,0)
+tlsConnection mysa ctx sendData recvData sendBye appsInProgress = do
+#else
+tlsConnection mysa ctx sendData recvData sendBye = do
 #endif
     h2 <- (== Just "h2") <$> TLS.getNegotiatedProtocol ctx
     isH2 <- I.newIORef h2
     writeBuffer <- createWriteBuffer 16384
     writeBufferRef <- I.newIORef writeBuffer
-    -- Creating a cache for leftover input data.
     tls <- getTLSinfo ctx
     return (conn writeBufferRef isH2, tls)
   where
     conn writeBufferRef isH2 =
         Connection
-            { connSendMany = afterCloseNotify . TLS.sendData ctx . L.fromChunks
+            { connSendMany = afterCloseNotify . sendData . L.fromChunks
             , connSendAll = sendall
             , connSendFile = sendfile
             , connClose = close'
@@ -709,19 +881,26 @@ attachConnWith byeTimeout mysa ctx = do
 #endif
             }
       where
-        sendall = afterCloseNotify . TLS.sendData ctx . L.fromChunks . return
-        -- tls answers the peer's close_notify with its own, so a send after
-        -- it has nowhere to go: dropped, as the GOAWAY which ends an HTTP/2
-        -- connection the peer has closed.
+        sendall = afterCloseNotify . sendData . L.fromChunks . return
+        -- tls answers the peer's close_notify with close_notify, so a send
+        -- after that has nowhere to go.  The send is dropped.  So is the
+        -- GOAWAY which ends an HTTP/2 connection closed by the peer.
+#if MIN_VERSION_tls(2,7,0)
+        -- 'respectingGracefulClose' drops the send only after close_notify.
+        -- A send on a context closed in another way still throws.
+        afterCloseNotify = TLS.respectingGracefulClose ctx ()
+#else
         afterCloseNotify = handle $ \e -> case E.fromException e of
             Just (TLS.PostHandshake TLS.Error_EOF) -> return ()
             _ -> throwIO (e :: SomeException)
-        recv = handle onEOF $ TLS.recvData ctx
+#endif
+        recv = handle onEOF recvData
           where
             onEOF e
 #if MIN_VERSION_warp(3,5,0)
-                -- Given up on: the end of input to warp, while tls, which
-                -- did not take it for EOF, can still send close_notify.
+                -- A stopped receive is the end of input to warp, and tls,
+                -- which did not take 'RecvGivenUp' for EOF, can still send
+                -- close_notify.
                 | Just RecvGivenUp <- E.fromException e = return S.empty
 #endif
 #if MIN_VERSION_tls(1,8,0)
@@ -750,20 +929,15 @@ attachConnWith byeTimeout mysa ctx = do
                 headers
 
         close' =
-            void (tryIO sendBye)
+            void (tryIO $ closedByPeer sendBye)
                 `finally` TLS.contextClose ctx
 
-        sendBye =
-#if !MIN_VERSION_warp(3,5,0)
-            -- Warp bounds what 'connClose' sends from 3.5.0 on.
-            timeout byeTimeout $
-#endif
-            -- It's fine if the connection was closed by the other side before
-            -- receiving close_notify, see RFC 5246 section 7.2.1.
+        -- It's fine if the connection was closed by the other side before
+        -- receiving close_notify, see RFC 5246 section 7.2.1.
+        closedByPeer =
             handleJust
                 (\e -> guard (e == ConnectionClosedByPeer) >> return e)
                 (const (return ()))
-                (TLS.bye ctx)
 
 getTLSinfo :: TLS.Context -> IO Transport
 getTLSinfo ctx = do
@@ -832,7 +1006,7 @@ plainHTTP TLSSettings{..} set s bs0 = case onInsecure of
 #if MIN_VERSION_warp(3,5,0)
         -- Gives up like warp's sends.
         giveUp <- readTVarIO $ connSendGiveUp cc
-        let send bs = sendAllWith s bs giveUp >>= either (\_ -> throwIO TimeoutThread) return
+        let send bs = sendAllWith s bs giveUp >>= timedOutOnLeft
 #else
         let send = sendAll s
 #endif
