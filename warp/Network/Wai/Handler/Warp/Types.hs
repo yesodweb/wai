@@ -190,10 +190,17 @@ data ConnContext = ConnContext
     -- throwing 'T.TimeoutThread' when it gives up, is never left blocked
     -- in a send.
     , connRecvGiveUp :: TVar (STM ())
-    -- ^ What a receive of this connection gives up on, ending as at end of
-    -- input: nothing to begin with, the http2 library's once an HTTP\/2
-    -- connection is handed to it. 'Network.Wai.Handler.Warp.Internal.makeWatchedRecv'
-    -- reads it.
+    -- ^ The 'STM' action which a receive of the connection gives up on:
+    -- @retry@ at first, and the action of the http2 library after an
+    -- HTTP\/2 connection is handed over to the library.
+    -- 'Network.Wai.Handler.Warp.Internal.makeWatchedRecv' reads
+    -- 'connRecvGiveUp', and throws 'RecvGivenUp' when the action fires; the
+    -- 'connRecv' of the connection then returns the end of input.
+    , connHandedOver :: TVar Bool
+    -- ^ Whether the connection has been handed over to the http2 library,
+    -- which drains the connection with GOAWAY when the server shuts down.
+    -- After the handover, a receive no longer stops on the shutdown, unlike
+    -- a receive for HTTP\/1.1.
     }
 
 -- This function isn't used nor exported...
@@ -250,6 +257,32 @@ readLeftoverSource :: Source -> IO ByteString
 readLeftoverSource (Source ref _) = readIORef ref
 
 ----------------------------------------------------------------
+
+-- | Thrown by 'Network.Wai.Handler.Warp.Internal.makeWatchedRecv' when the
+-- shutdown or 'connRecvGiveUp' stops a receive.  'RecvGivenUp' is not an
+-- 'IOException', so that a TLS backend does not take 'RecvGivenUp' for
+-- the peer's EOF, and can still send close_notify.
+--
+-- @since 3.5.0
+data RecvGivenUp = RecvGivenUp deriving (Show)
+
+instance E.Exception RecvGivenUp
+
+-- | What a connection maker gives warp for an accepted connection: how to
+-- make the connection, and how to close the accepted socket without
+-- making the connection.  warp calls exactly one of the two, once:
+-- 'makeConnection' on the thread serving the connection, after which
+-- warp calls 'connClose' in the end, or 'abandonConnection' when the
+-- thread never runs, because the fork fails or the server stops first.
+-- A connection maker which fails before returning a t'ConnMaker' must
+-- close the accepted socket by itself, and so must 'makeConnection'
+-- when 'makeConnection' fails.
+--
+-- @since 3.5.0
+data ConnMaker = ConnMaker
+    { makeConnection :: ConnContext -> IO (Connection, Transport)
+    , abandonConnection :: IO ()
+    }
 
 -- | What kind of transport is used for this connection?
 data Transport

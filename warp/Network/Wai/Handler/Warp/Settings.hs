@@ -1,6 +1,7 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE ImpredicativeTypes #-}
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternGuards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -61,6 +62,8 @@ onConnectionException settings address =
 -- and the various \'set\' functions to modify individual fields. For example:
 --
 -- > setTimeout 20 defaultSettings
+--
+-- Durations in 'Settings' are in seconds.
 data Settings = Settings
     { settingsPort :: Port
     -- ^ Port to listen on. Default value: 3000
@@ -109,12 +112,8 @@ data Settings = Settings
     --
     -- @since 3.0.4
     , settingsAccept :: Socket -> IO (Socket, SockAddr)
-    -- ^ Code to accept a new connection.
-    --
-    -- Useful if you need to provide connected sockets from something other
-    -- than a standard accept call.
-    --
-    -- Default: 'defaultAccept'
+    -- ^ Ignored since 3.5.0, a breaking change: see
+    -- 'Network.Wai.Handler.Warp.setAccept' for what to use instead.
     --
     -- @since 3.3.24
     , settingsNoParsePath :: Bool
@@ -132,10 +131,6 @@ data Settings = Settings
     -- accepting, after which warp closes the listening socket itself and
     -- shuts the live connections down gracefully.  It is not an action
     -- which closes the listening socket, and should not be used as one.
-    --
-    -- Except on Windows, and when warp is built against @network@ older
-    -- than 3.2.2, where warp cannot wait on a socket and a shutdown closes
-    -- it directly, as it did before.
     --
     -- Default: no action
     --
@@ -176,7 +171,9 @@ data Settings = Settings
     -- @since 3.2.7
     , settingsGracefulShutdownTimeout :: Maybe Int
     -- ^ An optional timeout to limit the time (in seconds) waiting for
-    -- a graceful shutdown of the web server.
+    -- a graceful shutdown of the web server.  After the timeout, warp kills
+    -- the remaining connections and waits up to two more seconds for the
+    -- killed threads to finish.
     --
     -- @since 3.2.8
     , settingsGracefulCloseTimeout1 :: Int
@@ -244,6 +241,8 @@ data Settings = Settings
     --
     -- @since 3.4.21
     }
+
+{-# DEPRECATED settingsAccept "warp ignores the accept action; use runSettingsConnectionMaker or runSettingsConnectionMakerSecureWith instead (see the documentation of setAccept)" #-}
 
 -- | Specify usage of the PROXY protocol.
 data ProxyProtocol
@@ -335,6 +334,11 @@ currentShuttingDownState = readShuttingDown . serverShuttingDown
 currentShuttingDownStateSTM :: ServerState -> STM Bool
 currentShuttingDownStateSTM = readShuttingDownSTM . serverShuttingDown
 
+-- | Whether the server of the 'Settings' is shutting down.
+-- (will always return 'False' when the 'Settings' has no 'ServerState')
+isShuttingDown :: Settings -> IO Bool
+isShuttingDown = maybe (return False) currentShuttingDownState . settingsServerState
+
 -- | The default settings for the Warp server. See the individual settings for
 -- the default value.
 defaultSettings :: Settings
@@ -405,10 +409,16 @@ defaultShouldDisplayException se
     , et == ResourceVanished || et == InvalidArgument =
         False
     | isAsyncException se = False
-    -- An HTTP/2 peer which goes away or falls silent.
+    -- 'RecvGivenUp' thrown out of a user's connection maker: the shutdown
+    -- or the timeout stopped a receive.
+    | Just RecvGivenUp <- fromException se = False
+    -- An HTTP/2 peer which goes away, resets or falls silent.  An exception
+    -- wrapped in 'H2C.BadThingHappen' is judged as the inner exception.
     | Just (e :: H2C.HTTP2Error) <- fromException se = case e of
         H2C.ConnectionIsClosed -> False
         H2C.ConnectionIsTimeout -> False
+        H2C.ConnectionIsReset -> False
+        H2C.BadThingHappen e' -> defaultShouldDisplayException e'
         _ -> True
     | otherwise = True
 
@@ -511,3 +521,12 @@ warpVersion =
 #else
   "unknown"
 #endif
+
+-- | Converts seconds to microseconds, clamped to 'maxBound': on 32 bits,
+-- the product overflows past about 35 minutes.  Zero or negative seconds
+-- give 0.
+secondsToMicros :: Int -> Int
+secondsToMicros seconds
+    | seconds <= 0 = 0
+    | seconds >= maxBound `div` 1_000_000 = maxBound
+    | otherwise = seconds * 1_000_000

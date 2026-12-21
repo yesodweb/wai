@@ -119,10 +119,16 @@ http1server
 http1server settings ii conn cc transport app addr th istatus src =
     loop FirstRequest `catch` handler
   where
+    isRecvGivenUp e = case fromException e of
+        Just RecvGivenUp -> True
+        Nothing -> False
     handler e
         -- See comment below referencing
         -- https://github.com/yesodweb/wai/issues/618
         | Just NoKeepAliveRequest <- fromException e = return ()
+        -- A receive stopped by the shutdown or the timeout, treated as the
+        -- end of input.
+        | Just RecvGivenUp <- fromException e = return ()
         -- No valid request
         | Just (BadFirstLine _) <- fromException e = return ()
         | isAsyncException e = throwIO e
@@ -155,6 +161,10 @@ http1server settings ii conn cc transport app addr th istatus src =
                 idxhdr
                 nextBodyFlush
                 `catch` \e -> do
+                    -- A kill or 'RecvGivenUp' is not a failure of the
+                    -- request: rethrow it without 'settingsOnException',
+                    -- and 'handler' above ends the connection.
+                    when (isAsyncException e || isRecvGivenUp e) $ throwIO e
                     settingsOnException settings (Just req) e
                     -- Don't throw the error again to prevent calling settingsOnException twice.
                     return CloseConnection
@@ -225,11 +235,20 @@ processRequest settings ii conn app th istatus src req mremainingRef idxhdr next
     -- the number of cores is small.
     Conc.yield
 
+    -- During the shutdown, a receive given up on reads as the end of input,
+    -- so flushing the rest of the body throws 'ConnectionClosedByPeer'
+    -- though the peer did nothing.  Then close the connection unreported.
+    let closeIfShuttingDown act =
+            act `catch` \e -> case e of
+                ConnectionClosedByPeer -> do
+                    down <- isShuttingDown settings
+                    if down then return CloseConnection else throwIO e
+                _ -> throwIO e
     if keepAlive
         then -- If there is an unknown or large amount of data to still be read
         -- from the request body, simple drop this connection instead of
         -- reading it all in to satisfy a keep-alive request.
-            case settingsMaximumBodyFlush settings of
+            closeIfShuttingDown $ case settingsMaximumBodyFlush settings of
                 Nothing -> do
                     flushEntireBody nextBodyFlush
                     return ReuseConnection

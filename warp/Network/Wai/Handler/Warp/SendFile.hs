@@ -3,6 +3,7 @@
 
 module Network.Wai.Handler.Warp.SendFile (
     sendFile,
+    sendFileWith,
     readSendFile,
     packHeader, -- for testing
 #ifndef WINDOWS
@@ -10,6 +11,7 @@ module Network.Wai.Handler.Warp.SendFile (
 #endif
 ) where
 
+import Control.Concurrent.STM (STM)
 import qualified Data.ByteString as BS
 import Network.Socket (Socket)
 import Network.Socket.BufferPool
@@ -49,6 +51,36 @@ sendFile s _ _ fid off len act hdr = case mfid of
     path = fileIdPath fid
 #else
 sendFile _ = readSendFile
+#endif
+
+-- | Sends a file like 'sendFile', but gives up when the 'STM' action
+-- succeeds while 'sendFileWith' waits for the socket to become
+-- writable.  Returns the result of the action as 'Left'.  Without
+-- sendfile(), 'sendFileWith' is 'readSendFile', so the send function
+-- specified should give up by itself.
+--
+-- @since 3.5.0
+sendFileWith
+    :: Socket
+    -> WriteBuffer
+    -> (ByteString -> IO ())
+    -> FileId
+    -> Integer
+    -> Integer
+    -> IO ()
+    -> [ByteString]
+    -> STM a
+    -> IO (Either a ())
+#ifdef SENDFILEFD
+sendFileWith s _ _ fid off len act hdr giveUp =
+    sendIt (fileIdFd fid) (PartOfFile off len) act hdr giveUp
+  where
+    -- settingsFdCacheDuration is 0
+    sendIt Nothing = sendfileWithHeaderWith s $ fileIdPath fid
+    sendIt (Just fd) = sendfileFdWithHeaderWith s fd
+#else
+sendFileWith _ wbuf send fid off len act hdr _ =
+    Right <$> readSendFile wbuf send fid off len act hdr
 #endif
 
 ----------------------------------------------------------------

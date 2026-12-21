@@ -9,7 +9,16 @@ module Network.Wai.Handler.Warp.HTTP2 (
     http2server,
 ) where
 
-import Control.Concurrent.STM (atomically, check, orElse, writeTVar)
+import Control.Concurrent.STM (
+    atomically,
+    check,
+    newTMVarIO,
+    orElse,
+    putTMVar,
+    readTVarIO,
+    takeTMVar,
+    writeTVar,
+ )
 import qualified Control.Exception as E
 import qualified Data.ByteString as BS
 import Data.IORef (readIORef)
@@ -59,6 +68,10 @@ http2
 http2 settings ii conn cc transport app peersa _th bs = do
     rawRecvN <- makeRecvN bs $ connRecv conn
     writeBuffer <- readIORef $ connWriteBuffer conn
+    -- Held during a send: the sender thread and a GOAWAY from the receiver
+    -- thread may send at the same time, and each send must give up on the
+    -- 'STM' action of the send.
+    sendLock <- newTMVarIO ()
     -- This thread becomes the sender in http2 library.
     --
     -- Warp has read the preface and has nothing more to say about this
@@ -71,12 +84,24 @@ http2 settings ii conn cc transport app peersa _th bs = do
         -- The http2 library says what to give up on through
         -- 'connSendGiveUp', which the sends of the connection read.
         sendBSWith frame giveUp = do
-            atomically $ writeTVar (connSendGiveUp cc) giveUp
-            (Right <$> sendBS frame) `E.catch` \T.TimeoutThread -> return (Left ())
-        -- And what a read gives up on through 'connRecvGiveUp', so that
-        -- the receiver is stopped without being interrupted.  A short read
-        -- is a give-up if the action has fired, and the end of input, the
-        -- empty string, if not: its bytes were taken for a whole frame header.
+            gotLock <- atomically $ (True <$ takeTMVar sendLock) `orElse` (False <$ giveUp)
+            if not gotLock
+                then return $ Left ()
+                else (`E.finally` atomically (putTMVar sendLock ())) $ do
+                    -- Replaces 'connSendGiveUp' for this send only, and
+                    -- restores the old value for later sends (a TLS alert,
+                    -- for example).
+                    let var = connSendGiveUp cc
+                    old <- readTVarIO var
+                    atomically $ writeTVar var giveUp
+                    ((Right <$> sendBS frame) `E.catch` \T.TimeoutThread -> return (Left ()))
+                        `E.finally` atomically (writeTVar var old)
+        -- The http2 library also sets the 'STM' action of a read through
+        -- 'connRecvGiveUp', so that the receiver thread stops without an
+        -- interruption.  A short read means giving up if the action has
+        -- fired, and otherwise the end of input, returned as the empty
+        -- string: the bytes of a short read would be taken for a whole
+        -- frame header.
         recvNWith n giveUp = do
             atomically $ writeTVar (connRecvGiveUp cc) giveUp
             r <- recvN n
@@ -98,13 +123,16 @@ http2 settings ii conn cc transport app peersa _th bs = do
                 , H2.confPeerSockAddr = peersa
                 , -- How long warp would have given it, for the library to
                   -- supervise the connection with from here.
-                  H2.confTimeout = S.settingsTimeout settings * 1000000
+                  H2.confTimeout = S.secondsToMicros $ S.settingsTimeout settings
                 }
     ok <- checkTLS
     setConnHTTP2 conn True
     when ok $ do
         -- The connection is the http2 library's from here.
         handOver $ connWatchdog cc
+        -- From here, the http2 library drains the connection with GOAWAY
+        -- when the server shuts down.
+        atomically $ writeTVar (connHandedOver cc) True
         runH2 settings conf $
             http2server "Warp HTTP/2" settings ii transport peersa app
   where
@@ -188,7 +216,7 @@ http2server label settings ii transport addr app h2req0 aux0 response = do
         !hdr = H2.requestHeaders h2req
         !bdy = H2.getRequestBodyChunk h2req
         !bdylen = H2.requestBodySize h2req
-        -- http2 supervises the connection, not each request.
+        -- The http2 library supervises the connection, not each request.
         !th = T.emptyHandle
 
     logResponse = S.settingsLogger settings

@@ -1,5 +1,9 @@
 # ChangeLog
 
+## 3.4.20
+
+* Builds with warp 3.5, giving warp a `ConnMaker`.
+
 ## 3.4.19
 
 * warp-tls: build with tls 2.6
