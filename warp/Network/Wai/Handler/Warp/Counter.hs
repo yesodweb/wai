@@ -57,8 +57,10 @@ data HasDecreased = HasDecreased | NoConnections | StillOpen
 -- | Waits for a connection to end, for at most 'decreaseWait'.  The accept
 -- loop calls 'waitForDecreased' when file descriptors run out, and after
 -- 'decreaseWait' checks again whether the loop has to stop.  With no
--- connection to wait for, 'waitForDecreased' waits for 'decreaseWait'
--- and returns 'NoConnections'.
+-- connection to wait for, 'waitForDecreased' still waits for
+-- 'decreaseWait' and returns 'NoConnections'.  Returning immediately would
+-- make the accept loop spin, because accept fails again immediately while
+-- the descriptors stay exhausted.
 waitForDecreased :: Counter -> IO HasDecreased
 waitForDecreased (Counter tm) = do
     n0 <- atomically $ countManaged tm
