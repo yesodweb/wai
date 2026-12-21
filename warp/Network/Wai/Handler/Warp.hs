@@ -388,8 +388,9 @@ getGracefulShutdownTimeout = settingsGracefulShutdownTimeout
 -- Note that by default, the graceful shutdown mode lasts indefinitely
 -- (see 'setGracefulShutdownTimeout'). If you install a signal handler as above,
 -- upon receiving that signal, the custom shutdown action will run /and/ the
--- requests already being served will be finished; warp closes idle
--- connections and connections whose request is not yet fully received.
+-- requests already being served will be allowed to finish; warp closes idle
+-- connections and connections that still need to (further) read the request,
+-- when they try to do so.
 --
 -- You may instead prefer to do one or both of the following:
 --
