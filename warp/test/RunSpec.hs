@@ -720,8 +720,8 @@ spec = do
                 front [] `shouldBe` [S.replicate 0x12 65]
 
     describe "a refused chunked body" $ do
-        -- warp answers 400 and then reads what follows the refused body
-        -- as the next request.
+        -- warp cannot tell where a refused body ends, so it must not read
+        -- what follows it as the next request.
         let served handle = do
                 ipaths <- I.newIORef id
                 let app req f = do
@@ -747,14 +747,15 @@ spec = do
                 f $ case r of
                     Left (_ :: InvalidRequest) -> responseLBS status400 [] ""
                     Right _ -> responseLBS status200 [] ""
-        it "serves the request after it" $ do
+        it "closes the connection" $ do
             (rsp, paths) <- served consuming
             rsp `shouldContain` "400"
-            paths `shouldBe` ["/", "/next"]
-        it "serves the request after it when the application catches the exception" $ do
+            rsp `shouldContain` "Connection: close"
+            paths `shouldBe` ["/"]
+        it "closes the connection when the application catches the exception" $ do
             (rsp, paths) <- served catching
             rsp `shouldContain` "400"
-            paths `shouldBe` ["/", "/next"]
+            paths `shouldBe` ["/"]
 
     describe "raw body" $ do
         it "works" $ do
