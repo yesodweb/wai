@@ -51,5 +51,7 @@ spec = describe "a listening socket shared by two accept loops" $ do
                     timeout 3_000_000 (wait server2) `shouldReturn` Just ()
 #else
 spec :: Spec
-spec = return ()
+spec = describe "a listening socket shared by two accept loops" $
+    it "stops both, the one that missed the connection too" $
+        pendingWith "dup from System.Posix.IO is not available on Windows"
 #endif
