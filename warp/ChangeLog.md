@@ -33,6 +33,9 @@ Other changes:
 
 * warp, warp-tls: stop by event polling, and give warp a ConnMaker.
   [#1185](https://github.com/yesodweb/wai/pull/1185)
+* warp: receive buffers hold a full HTTP/2 frame (16 KiB + 9 bytes), so
+  `recvN` no longer copies a full frame out of two buffers.
+  [#1187](https://github.com/yesodweb/wai/pull/1187)
 * warp: send GOAWAY on HTTP/2 connections when stopping.
   [#1169](https://github.com/yesodweb/wai/pull/1169)
 * warp: evaluate an entity-tag in If-Range.

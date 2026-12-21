@@ -83,7 +83,9 @@ import Network.Wai.Handler.Warp.Watchdog
 socketConnection :: Settings -> ConnContext -> Socket -> IO Connection
 socketConnection set cc s = (`E.onException` close s) $ do
     (ss, _) <- makeServerState set
-    bufferPool <- newBufferPool 2048 16384
+    -- A full HTTP/2 frame (16 KiB of payload and a 9-byte header) fits
+    -- in one fresh buffer, so 'recvN' does not have to join pieces.
+    bufferPool <- newBufferPool 2048 (16384 + 9)
     writeBuffer <- createWriteBuffer 16384
     writeBufferRef <- newIORef writeBuffer
     isH2 <- newIORef False -- HTTP/1.x

@@ -3,6 +3,9 @@
 ## 3.4.20
 
 * Builds with warp 3.5, giving warp a `ConnMaker`.
+* warp-tls: receive buffers hold a full TLS record (16 KiB + 2053 bytes),
+  so `recvN` no longer copies a full record out of two buffers.
+  [#1187](https://github.com/yesodweb/wai/pull/1187)
 
 ## 3.4.19
 
