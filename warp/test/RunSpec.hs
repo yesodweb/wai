@@ -719,6 +719,43 @@ spec = do
                 front <- I.readIORef ifront
                 front [] `shouldBe` [S.replicate 0x12 65]
 
+    describe "a refused chunked body" $ do
+        -- warp answers 400 and then reads what follows the refused body
+        -- as the next request.
+        let served handle = do
+                ipaths <- I.newIORef id
+                let app req f = do
+                        I.atomicModifyIORef ipaths $ \front ->
+                            (front . (rawPathInfo req :), ())
+                        handle req f
+                withApp defaultSettings app $ withMySocket $ \ms -> do
+                    msWrite ms $
+                        S.concat
+                            [ "POST / HTTP/1.1\r\nHost: foo\r\n"
+                            , "Transfer-Encoding: chunked\r\n\r\n"
+                            , "zz\r\n0\r\n\r\n"
+                            , "GET /next HTTP/1.1\r\nHost: foo\r\nConnection: close\r\n\r\n"
+                            ]
+                    rsp <- msRead ms 4096
+                    paths <- I.readIORef ipaths
+                    return (S8.unpack rsp, paths [])
+            consuming req f = do
+                _ <- consumeBody $ getRequestBodyChunk req
+                f $ responseLBS status200 [] ""
+            catching req f = do
+                r <- E.try $ consumeBody $ getRequestBodyChunk req
+                f $ case r of
+                    Left (_ :: InvalidRequest) -> responseLBS status400 [] ""
+                    Right _ -> responseLBS status200 [] ""
+        it "serves the request after it" $ do
+            (rsp, paths) <- served consuming
+            rsp `shouldContain` "400"
+            paths `shouldBe` ["/", "/next"]
+        it "serves the request after it when the application catches the exception" $ do
+            (rsp, paths) <- served catching
+            rsp `shouldContain` "400"
+            paths `shouldBe` ["/", "/next"]
+
     describe "raw body" $ do
         it "works" $ do
             let app _req f = do
