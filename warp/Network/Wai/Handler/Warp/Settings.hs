@@ -334,8 +334,8 @@ currentShuttingDownState = readShuttingDown . serverShuttingDown
 currentShuttingDownStateSTM :: ServerState -> STM Bool
 currentShuttingDownStateSTM = readShuttingDownSTM . serverShuttingDown
 
--- | Whether the server of the 'Settings' is shutting down: 'False' when the
--- 'Settings' has no 'ServerState'.
+-- | Whether the server of the 'Settings' is shutting down.
+-- (will always return 'False' when the 'Settings' has no 'ServerState')
 isShuttingDown :: Settings -> IO Bool
 isShuttingDown = maybe (return False) currentShuttingDownState . settingsServerState
 
