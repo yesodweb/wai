@@ -17,7 +17,7 @@ jobs:
         shell: bash
     env:
       # Increase the number to bust all the cache
-      MANUAL_RESET: "v10"
+      MANUAL_RESET: "v11"
       STACK_PATH_LOCAL: ".stack-work"
 
     strategy:
@@ -29,12 +29,12 @@ jobs:
           - "windows-latest"
         stack: ["latest"]
         resolver:
-          - "nightly" # 9.12
+          - "nightly" # 9.14
+          - "lts-25" #  9.12
           - "lts-24" #  9.10
           - "lts-23" #  9.8
           - "lts-22" #  9.6
           - "lts-21" #  9.4
-          - "lts-20" #  9.2
 
     steps:
       - name: "Set ENV vars per LTS"
@@ -46,7 +46,11 @@ jobs:
           GHC_VERSION="9.12"
           case "${{ matrix.resolver }}" in
             "nightly")
+              GHC_VERSION="9.14"
               STACKYAML="stack-nightly.yaml"
+              ;;
+            "lts-25")
+              STACKYAML="stack-lts-25.yaml"
               ;;
             "lts-24")
               GHC_VERSION="9.10"
@@ -62,10 +66,6 @@ jobs:
             "lts-21")
               GHC_VERSION="9.4"
               STACKYAML="stack-lts-21.yaml"
-              ;;
-            "lts-20")
-              GHC_VERSION="9.2"
-              STACKYAML="stack-lts-20.yaml"
               ;;
             *)
               ;;
@@ -96,7 +96,7 @@ jobs:
         id: checkout-code
         uses: actions/checkout@v6
 
-      - name: Install gold, which GHC 9.2 and 9.4 link with [UBUNTU]
+      - name: Install gold, which GHC 9.4 links with [UBUNTU]
         if: matrix.os == 'ubuntu-latest'
         run: command -v ld.gold || (sudo apt-get update && sudo apt-get install -y binutils-gold)
 
