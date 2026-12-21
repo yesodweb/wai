@@ -14,6 +14,7 @@ import qualified Data.ByteString as BS
 import Data.Char (chr)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Word8 (_cr, _space)
+import Network.HTTP.Types.Header (hConnection)
 import Network.Socket (SockAddr (SockAddrInet, SockAddrInet6))
 import Network.Wai
 import Network.Wai.Internal (ResponseReceived (ResponseReceived))
@@ -293,7 +294,14 @@ sendErrorResponse settings ii conn th istatus req e = do
     shouldSendErrorResponse se
         | Just ConnectionClosedByPeer <- fromException se = False
         | otherwise = True
-    errorResponse = settingsOnExceptionResponse settings e
+    errorResponse = closing $ settingsOnExceptionResponse settings e
+    -- After an InvalidRequest warp may not know where the request ends,
+    -- so it does not reuse the connection.
+    closing
+        | Just (_ :: InvalidRequest) <- fromException e =
+            mapResponseHeaders $
+                ((hConnection, "close") :) . filter ((/= hConnection) . fst)
+        | otherwise = id
 
 flushEntireBody :: IO ByteString -> IO ()
 flushEntireBody src =
