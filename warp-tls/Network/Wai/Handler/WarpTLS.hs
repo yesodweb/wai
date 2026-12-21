@@ -476,8 +476,8 @@ shuttingDownSTM :: ServerState -> STM ()
 shuttingDownSTM ss = currentShuttingDownStateSTM ss >>= check
 
 #endif
--- | Turns a connection reset into the end of input, as streaming-commons'
--- safeRecv did: the reset is not an error to report.
+-- | Turns a connection reset into the end of input, the way
+-- streaming-commons' safeRecv did: the reset is not an error to report.
 resetIsEOF :: IO (Either a S.ByteString) -> IO (Either a S.ByteString)
 resetIsEOF =
     E.handleJust
@@ -525,7 +525,7 @@ closeWaitingForFIN set h2 s = do
 #endif
 
 -- | Throws 'ConnectionClosedByPeer' when the peer closes during the
--- handshake, as warp does when the peer closes before the handshake,
+-- handshake, the way warp does when the peer closes before the handshake,
 -- instead of a TLS failure to display.
 closedEarly :: IO a -> IO a
 closedEarly = handleJust eof (\_ -> throwIO ConnectionClosedByPeer)
@@ -567,8 +567,8 @@ httpOverTls TLSSettings{..} set cc s bs0 params =
                     (TLS.SendWith sendWith')
         ctx <- TLS.contextNew withBackend params
         TLS.contextHookSetLogging ctx tlsLogging
-        -- A handshake which the watchdog or the shutdown stops ends
-        -- quietly, as a stopped first read does.
+        -- A handshake which the watchdog or the shutdown stops is not
+        -- displayed, like a stopped first read.
         closedEarly (TLS.handshakeWith ctx (timedOutSTM (connWatchdog cc) <|> shuttingDownSTM ss))
             >>= timedOutOnLeft
         TLS.getNegotiatedProtocol ctx >>= I.writeIORef h2 . (== Just "h2")
@@ -585,7 +585,7 @@ httpOverTls TLSSettings{..} set cc s bs0 params =
                 giveUp <- readTVarIO $ connSendGiveUp cc
                 sendWith' bs giveUp >>= timedOutOnLeft
             , -- Unused while tls receives with 'TLS.RecvWith'.  Gives up
-              -- as warp's reads do, and also on the timeout.
+              -- like warp's reads, and also on the timeout.
               TLS.backendRecv = \n -> do
                 giveUp <- readTVarIO $ connRecvGiveUp cc
                 recvNWith leftover n (giveUp <|> timedOutSTM (connWatchdog cc))
@@ -625,7 +625,7 @@ instance TLS.HasBackend WithBackend where
     getBackendSendWith (WithBackend _ _ w) = Just w
 
 -- | Makes a 'Connection' like 'attachConn', whose receives and sends give
--- up as warp's plain ones do: receives on 'watchedGiveUp', and sends on
+-- up like warp's plain ones: receives on 'watchedGiveUp', and sends on
 -- 'connSendGiveUp'.  close_notify gives up on the timeout too.
 attachConnGivingUp
     :: ServerState -> ConnContext -> SockAddr -> TLS.Context -> IO (Connection, Transport)
@@ -779,7 +779,7 @@ httpOverTls TLSSettings{..} set s bs0 params =
             Left RecvGivenUp -> readTVarIO given >>= maybe gaveUpItself (return . Left)
 #endif
 #if MIN_VERSION_warp(3,5,0)
-    -- Gives up on 'connSendGiveUp' as warp's own sends do, instead of
+    -- Gives up on 'connSendGiveUp' like warp's own sends, instead of
     -- waiting for the last resort, which does not reach a send on
     -- Windows.
     sendAllGivingUp sock bs = do
@@ -901,7 +901,7 @@ tlsConnection mysa ctx sendData recvData sendBye = do
       where
         sendall = afterCloseNotify . sendData . L.fromChunks . return
         -- tls answers the peer's close_notify with close_notify, so a send
-        -- after that has nowhere to go.  The send is dropped, as is the
+        -- after that has nowhere to go.  The send is dropped.  So is the
         -- GOAWAY which ends an HTTP/2 connection closed by the peer.
 #if MIN_VERSION_tls(2,7,0)
         -- Only after close_notify: a context closed in another way is an
