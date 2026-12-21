@@ -17,7 +17,7 @@ jobs:
         shell: bash
     env:
       # Increase the number to bust all the cache
-      MANUAL_RESET: "v10"
+      MANUAL_RESET: "v11"
       STACK_PATH_LOCAL: ".stack-work"
 
     strategy:
