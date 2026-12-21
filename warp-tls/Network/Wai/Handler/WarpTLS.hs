@@ -416,13 +416,13 @@ mkConn
 -- and the first read gives up when the watchdog times the connection out.
 mkConn tlsset set cc s params = (`E.onException` unsafeClose s) $ do
     -- 'mkConn' closes the socket on every exit except a connection made:
-    -- warp's bracket takes the socket only after 'mkConn' returns.  A
-    -- client which connected and sent nothing used to leave the socket
-    -- open until GC.
+    -- warp's bracket takes the socket only after 'mkConn' returns.
     -- Like warp's reads, the first read gives up on the timeout or on the
     -- shutdown.  In the shutdown case, a client which connected and said
     -- nothing is not waited for.  Either way 'TimeoutThread' is thrown,
     -- which warp does not display by default.
+    -- 'runTLSSocket'' has put the server state in the settings, so
+    -- 'makeServerState' returns that state and makes no new one.
     (ss, _) <- makeServerState set
     ebs <- recvFirstBS $ timedOutSTM (connWatchdog cc) <|> shuttingDownSTM ss
     case ebs of
@@ -440,8 +440,6 @@ mkConn tlsset set s params = do
       Right bs -> switch bs
 #endif
   where
-#if MIN_VERSION_warp(3,5,0)
-#endif
     recvFirstBS giveUp =
         resetIsEOF (recvWith s 4096 giveUp)
             `onException` unsafeClose s
@@ -556,9 +554,12 @@ httpOverTls TLSSettings{..} set cc s bs0 params =
     makeConn `onException` unsafeClose s
   where
     makeConn = do
+        -- The server state which 'runTLSSocket'' has put in the settings.
         (ss, _) <- makeServerState set
         leftover <- I.newIORef bs0
         -- Whether ALPN chose HTTP/2, for how long a close waits for FIN.
+        -- The backend needs this before 'tlsConnection' makes the
+        -- 'connHTTP2' of the 'Connection'.
         h2 <- I.newIORef False
         let withBackend =
                 WithBackend
