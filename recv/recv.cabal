@@ -1,6 +1,6 @@
 cabal-version:      >=1.10
 name:               recv
-version:            0.1.3
+version:            0.1.4
 license:            BSD3
 license-file:       LICENSE
 maintainer:         kazu@iij.ad.jp

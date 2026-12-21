@@ -1,11 +1,12 @@
 # ChangeLog for "recv"
 
-## Unreleased
+## v0.1.4
 
 * `mallocBS` takes buffers with `mallocByteString`, not `malloc`
   with a finalizer.  GHC now counts the bytes, so dead receive buffers
   bring a major collection closer and are freed, instead of piling up
   outside the heap until one happens to run.
+  [#1187](https://github.com/yesodweb/wai/pull/1187)
 
 ## v0.1.3
 
