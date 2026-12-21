@@ -682,11 +682,7 @@ httpOverTls TLSSettings{..} set s bs0 params =
         let recvN = wrappedRecvN rawRecvN
         -- Whether ALPN chose HTTP/2, for how long a close waits for FIN.
         h2 <- I.newIORef False
-#if MIN_VERSION_warp(3,5,0) && MIN_VERSION_tls(2,6,0)
-        ctx <- TLS.contextNew (GivingUpBackend (backend h2 send recvN) (recvNWith recvN)) params
-#else
         ctx <- TLS.contextNew (backend h2 send recvN) params
-#endif
         TLS.contextHookSetLogging ctx tlsLogging
 #if MIN_VERSION_warp(3,5,0)
         -- No timeout here: warp's watchdog is already watching this
@@ -750,35 +746,6 @@ httpOverTls TLSSettings{..} set s bs0 params =
             , TLS.backendSend = send
             , TLS.backendRecv = recvN
             }
-#if MIN_VERSION_warp(3,5,0) && MIN_VERSION_tls(2,6,0)
-    -- A receive which also gives up on the 'STM' action of 'bye', through
-    -- 'connRecvGiveUp'.  When 'bye' stops the receive, the result is the
-    -- value of the 'STM' action of 'bye'.
-    recvNWith recvN = TLS.RecvWith $ \n stop -> do
-        given <- newTVarIO Nothing
-        let var = connRecvGiveUp cc
-        -- Only this receive's give-up: one the http2 library left may
-        -- have fired already, and bye's read would give up immediately.
-        old <- readTVarIO var
-        -- A timed-out connection also gives up here, instead of throwing
-        -- 'TimeoutThread' through 'bye', which would then send no
-        -- close_notify.
-        atomically $ writeTVar var $
-            (stop >>= writeTVar given . Just) <|> timedOutSTM (connWatchdog cc)
-        r <- E.try (recvN n) `E.finally` atomically (writeTVar var old)
-        -- Stopped by the shutdown or the timeout: tls 2.6.3 and later also
-        -- take an exception other than 'IOException' as giving up, and
-        -- older versions take only the action of 'bye'.
-#if MIN_VERSION_tls(2,6,3)
-        let gaveUpItself = throwIO RecvGivenUp
-#else
-        let gaveUpItself = Left <$> atomically stop
-#endif
-        case r of
-            Right bs -> return $ Right bs
-            -- Stopped by 'bye': 'bye' receives the value of its own action.
-            Left RecvGivenUp -> readTVarIO given >>= maybe gaveUpItself (return . Left)
-#endif
 #if MIN_VERSION_warp(3,5,0)
     -- Gives up on 'connSendGiveUp' like warp's own sends, instead of
     -- waiting for the last resort, which does not reach a send on
@@ -800,16 +767,6 @@ timeoutMicros :: Settings -> Int
 timeoutMicros set = min (maxBound `div` 1_000_000) (settingsTimeout set) * 1_000_000
 #endif
 
-#if MIN_VERSION_warp(3,5,0) && MIN_VERSION_tls(2,6,0) && !MIN_VERSION_tls(2,6,4)
--- | A 'TLS.Backend' whose receive also gives up on an 'STM' action.
-data GivingUpBackend = GivingUpBackend TLS.Backend TLS.RecvWith
-
-instance TLS.HasBackend GivingUpBackend where
-    initializeBackend _ = return ()
-    getBackend (GivingUpBackend b _) = b
-    getBackendRecvWith (GivingUpBackend _ r) = Just r
-
-#endif
 -- | Get "Connection" and "Transport" for a TLS connection that has already
 -- done the handshake.  Sending close_notify is given at most a second.
 -- The receives and sends of the 'TLS.Context' do not give up on warp's

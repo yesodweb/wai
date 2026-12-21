@@ -133,7 +133,7 @@ stopIdleConnection = withStoppableServer $ \port stop server ->
             params =
                 (T.defaultParamsClient "localhost" "")
                     { T.clientHooks = hooks
-#if MIN_VERSION_tls(2,7,0)
+#if MIN_VERSION_tls(2,6,4)
                     , -- certificate.pem has a 1024-bit RSA key.
                       T.clientSupported = T.defaultSupported{T.supportedMinRSAKeySize = 1024}
 #endif
