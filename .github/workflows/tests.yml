@@ -35,7 +35,6 @@ jobs:
           - "lts-23" #  9.8
           - "lts-22" #  9.6
           - "lts-21" #  9.4
-          - "lts-20" #  9.2
 
     steps:
       - name: "Set ENV vars per LTS"
@@ -68,10 +67,6 @@ jobs:
               GHC_VERSION="9.4"
               STACKYAML="stack-lts-21.yaml"
               ;;
-            "lts-20")
-              GHC_VERSION="9.2"
-              STACKYAML="stack-lts-20.yaml"
-              ;;
             *)
               ;;
           esac
@@ -101,7 +96,7 @@ jobs:
         id: checkout-code
         uses: actions/checkout@v6
 
-      - name: Install gold, which GHC 9.2 and 9.4 link with [UBUNTU]
+      - name: Install gold, which GHC 9.4 links with [UBUNTU]
         if: matrix.os == 'ubuntu-latest'
         run: command -v ld.gold || (sudo apt-get update && sudo apt-get install -y binutils-gold)
 
