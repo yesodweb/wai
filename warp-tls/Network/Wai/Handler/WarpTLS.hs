@@ -812,12 +812,12 @@ attachConnWith byeTimeout mysa ctx =
   where
     sendBye = case byeTimeout of
         Nothing -> TLS.bye ctx
-#if MIN_VERSION_warp(3,5,0) && MIN_VERSION_tls(2,6,4)
         Just us -> do
+#if MIN_VERSION_warp(3,5,0) && MIN_VERSION_tls(2,6,4)
             late <- registerDelay us
             TLS.byeWith ctx (readTVar late >>= check)
 #else
-        Just us -> void $ timeout us $ TLS.bye ctx
+            void $ timeout us $ TLS.bye ctx
 #endif
 
 -- | Makes the 'Connection' of a 'TLS.Context' which has done the
