@@ -1,5 +1,10 @@
 # ChangeLog for time-manager
 
+## Unreleased
+
+* time-manager: give back the place of a thread not recorded after its cleanup
+  [#1196](https://github.com/yesodweb/wai/pull/1196)
+
 ## 0.5.3
 
 * New `System.Watchdog`, an alternative to `System.TimeManager`: one
