@@ -802,10 +802,13 @@ attachConnWith
     -> TVar Int
 #endif
     -> IO (Connection, Transport)
--- With warp 3.4.13 up to 3.5.0, 'attachConnWith' also takes the apps in
--- progress.
+#if MIN_VERSION_warp(3,4,13) && !MIN_VERSION_warp(3,5,0)
+attachConnWith byeTimeout mysa ctx appsInProgress =
+    tlsConnection mysa ctx (TLS.sendData ctx) (TLS.recvData ctx) sendBye appsInProgress
+#else
 attachConnWith byeTimeout mysa ctx =
     tlsConnection mysa ctx (TLS.sendData ctx) (TLS.recvData ctx) sendBye
+#endif
   where
     sendBye = case byeTimeout of
         Nothing -> TLS.bye ctx
