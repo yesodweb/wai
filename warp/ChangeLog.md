@@ -2,6 +2,8 @@
 
 ## 3.5.0
 
+Requires time-manager 0.5.4 and recv 0.1.4.
+
 Deprecated:
 
 * `runSettingsConnectionMakerSecure`: use
