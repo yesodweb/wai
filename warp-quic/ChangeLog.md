@@ -12,7 +12,7 @@ Other changes:
 * With http3 0.2, HTTP/3 connections are drained with `runGracefully` of
   http3.
 
-Requires time-manager 0.5.3.
+Requires time-manager 0.5.4 and warp 3.5.
 
 ## 0.0.5
 

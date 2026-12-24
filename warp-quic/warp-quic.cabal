@@ -23,10 +23,10 @@ library
         network,
         quic >=0.4 && <0.5,
         stm,
-        time-manager >=0.5.3 && <0.6,
+        time-manager >=0.5.4 && <0.6,
         tls >=0.8 && < 3,
         wai,
-        warp >=3.4.4
+        warp >=3.5 && <3.6
 
     if impl(ghc >=8)
         default-extensions: Strict StrictData
