@@ -14,7 +14,9 @@ import qualified Network.Socket.ByteString as B
 import qualified Network.TLS as T
 import qualified Network.Wai.Handler.Warp as Warp
 import qualified Network.Wai.Handler.WarpTLS as TLS
+#if MIN_VERSION_warp(3,5,0)
 import GHC.Clock (getMonotonicTime)
+#endif
 import System.Info (os)
 import System.Timeout (timeout)
 import Test.Hspec
@@ -29,7 +31,12 @@ main = hspec $ do
 
     describe "the watchdog of a connection being established" $
         it "gives the whole of it one timeout, not one per step" $
+#if MIN_VERSION_warp(3,5,0)
             stallHalfWayIn
+#else
+            -- Before warp 3.5, the handshake has a timeout of its own.
+            pendingWith "needs warp 3.5 or later"
+#endif
 
     describe "stopping the server" $ do
         it "ends a handshake which the client stalls, without waiting for the grace" $
@@ -58,6 +65,7 @@ main = hspec $ do
 -- before the handshake and then stalls used to be given the timeout twice
 -- over: once by the timeout around the first read, and again by the one
 -- around the handshake, each starting from scratch.
+#if MIN_VERSION_warp(3,5,0)
 stallHalfWayIn :: IO ()
 stallHalfWayIn = S.withSocketsDo $
     bracket (S.socket S.AF_INET S.Stream S.defaultProtocol) S.close $ \listener -> do
@@ -85,6 +93,7 @@ stallHalfWayIn = S.withSocketsDo $
                 ended <- getMonotonicTime
                 closed `shouldBe` Just ()
                 (ended - started) `shouldSatisfy` (< 1.5)
+#endif
 
 -- | Runs a server with a long timeout and a graceful shutdown timeout of 5
 -- seconds, and passes the port, the action stopping the server and the
