@@ -2,10 +2,16 @@
 
 ## 3.4.20
 
+Requires tls 2.6.4 or later in the 2.6 series.
+`ClientClosedConnectionPrematurely` is deprecated: warp's
+`ConnectionClosedByPeer` is thrown instead.
+
 * Builds with warp 3.5, giving warp a `ConnMaker`.
 * warp-tls: receive buffers hold a full TLS record (16 KiB + 2053 bytes),
   so `recvN` no longer copies a full record out of two buffers.
   [#1187](https://github.com/yesodweb/wai/pull/1187)
+* warp-tls: stop through tls's give-up functions
+  [#1194](https://github.com/yesodweb/wai/pull/1194)
 
 ## 3.4.19
 

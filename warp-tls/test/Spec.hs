@@ -1,15 +1,17 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module Main (main) where
 
 import Control.Concurrent (newChan, readChan, writeChan, newEmptyMVar, putMVar, takeMVar, threadDelay)
-import Control.Concurrent.Async (link, mapConcurrently, withAsync)
+import Control.Concurrent.Async (Async, link, mapConcurrently, wait, withAsync)
 import Control.Exception (IOException, SomeException, bracket, catch, fromException, throwIO)
 import Control.Monad (forM_, replicateM, when)
 import Data.Word (Word8)
 import qualified Network.Socket as S
 import qualified Data.ByteString as BS
 import qualified Network.Socket.ByteString as B
+import qualified Network.TLS as T
 import qualified Network.Wai.Handler.Warp as Warp
 import qualified Network.Wai.Handler.WarpTLS as TLS
 import GHC.Clock (getMonotonicTime)
@@ -28,6 +30,12 @@ main = hspec $ do
     describe "the watchdog of a connection being established" $
         it "gives the whole of it one timeout, not one per step" $
             stallHalfWayIn
+
+    describe "stopping the server" $ do
+        it "ends a handshake which the client stalls, without waiting for the grace" $
+            stopDuringHandshake
+        it "sends close_notify to a client which is idle after the handshake" $
+            stopIdleConnection
 
     describe "pre-TLS exception peer (#1113)" $ do
         it "attributes sequential plaintext and premature-close failures to their sockets" $
@@ -78,6 +86,65 @@ stallHalfWayIn = S.withSocketsDo $
                 closed `shouldBe` Just ()
                 (ended - started) `shouldSatisfy` (< 1.5)
 
+-- | Runs a server with a long timeout and a graceful shutdown timeout of 5
+-- seconds, and passes the port, the action stopping the server and the
+-- server to the body.
+withStoppableServer :: (S.PortNumber -> IO () -> Async () -> IO a) -> IO a
+withStoppableServer body = S.withSocketsDo $
+    bracket (S.socket S.AF_INET S.Stream S.defaultProtocol) S.close $ \listener -> do
+        S.bind listener (S.SockAddrInet 0 (S.tupleToHostAddress (127, 0, 0, 1)))
+        S.listen listener 10
+        port <- S.socketPort listener
+        ready <- newEmptyMVar
+        stopSlot <- newEmptyMVar
+        let settings =
+                Warp.setTimeout 30 $
+                    Warp.setGracefulShutdownTimeout (Just 5) $
+                        Warp.setInstallShutdownHandler (putMVar stopSlot) $
+                            Warp.setBeforeMainLoop (putMVar ready ()) $
+                                Warp.setOnException (\_ _ -> pure ()) Warp.defaultSettings
+            application _ _ = fail "no request is sent"
+            tls = TLS.tlsSettings "certificate.pem" "key.pem"
+        withAsync (TLS.runTLSSocket tls settings listener application) $ \server -> do
+            timeout 2000000 (takeMVar ready) `shouldReturn` Just ()
+            stop <- takeMVar stopSlot
+            body port stop server
+
+-- | The server stops a handshake waiting for the rest of a record, rather
+-- than waiting for the graceful shutdown timeout to pass.
+stopDuringHandshake :: IO ()
+stopDuringHandshake = withStoppableServer $ \port stop server ->
+    bracket (S.socket S.AF_INET S.Stream S.defaultProtocol) S.close $ \client -> do
+        S.connect client (S.SockAddrInet port (S.tupleToHostAddress (127, 0, 0, 1)))
+        -- The first byte of a handshake record, and nothing more.
+        B.sendAll client (BS.pack [0x16])
+        threadDelay 200000
+        stop
+        timeout 2000000 (wait server) `shouldReturn` Just ()
+        timeout 1000000 (drain client) `shouldReturn` Just ()
+
+-- | The server stops an idle connection by sending close_notify, which the
+-- client receives as the end of the data.
+stopIdleConnection :: IO ()
+stopIdleConnection = withStoppableServer $ \port stop server ->
+    bracket (S.socket S.AF_INET S.Stream S.defaultProtocol) S.close $ \client -> do
+        S.connect client (S.SockAddrInet port (S.tupleToHostAddress (127, 0, 0, 1)))
+        let hooks = T.defaultClientHooks{T.onServerCertificate = \_ _ _ _ -> pure []}
+            params =
+                (T.defaultParamsClient "localhost" "")
+                    { T.clientHooks = hooks
+#if MIN_VERSION_tls(2,6,4)
+                    , -- certificate.pem has a 1024-bit RSA key.
+                      T.clientSupported = T.defaultSupported{T.supportedMinRSAKeySize = 1024}
+#endif
+                    }
+        ctx <- T.contextNew client params
+        T.handshake ctx
+        threadDelay 200000
+        stop
+        timeout 2000000 (wait server) `shouldReturn` Just ()
+        timeout 1000000 (T.recvData ctx) `shouldReturn` Just ""
+
 -- These regressions deliberately leave Warp's accept and fork hooks alone.
 -- Keep both peers and failure kinds when changing the exception observer.
 exercise :: [Word8] -> Bool -> IO ()
@@ -88,9 +155,10 @@ exercise hosts concurrent = S.withSocketsDo $
         port <- S.socketPort listener
         events <- newChan
         ready <- newEmptyMVar
-        let report address exception = case fromException exception of
-                Just tlsException -> writeChan events (address, show (tlsException :: TLS.WarpTLSException))
-                Nothing -> throwIO exception
+        let report address exception
+                | Just e <- fromException exception = writeChan events (address, show (e :: TLS.WarpTLSException))
+                | Just e <- fromException exception = writeChan events (address, show (e :: Warp.InvalidRequest))
+                | otherwise = throwIO exception
             settings = Warp.setBeforeMainLoop (putMVar ready ()) $ observePeer report Warp.defaultSettings
             application _ _ = fail "connection must fail before the application"
             tls = TLS.tlsSettings "certificate.pem" "key.pem"
@@ -106,7 +174,7 @@ exercise hosts concurrent = S.withSocketsDo $
                         -- an early close could cause a different send exception.
                         timeout 2000000 (drain client) `shouldReturn` Just ()
                     else S.shutdown client S.ShutdownSend
-                pure (Just own, if plaintext then "InsecureConnectionDenied" else "ClientClosedConnectionPrematurely")
+                pure (Just own, if plaintext then "InsecureConnectionDenied" else show Warp.ConnectionClosedByPeer)
         withAsync (TLS.runTLSSocket tls settings listener application) $ \server -> do
             link server
             timeout 2000000 (takeMVar ready) `shouldReturn` Just ()
