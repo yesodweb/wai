@@ -748,7 +748,9 @@ taking
     -> ((Key, ManagedThread) -> IO ())
     -> IO ()
 taking mgr rsv final body =
-    recorded mgr (give >> final) $ \key -> give >> body key
+    -- Not recorded: the place is given back after the cleanup, so that
+    -- a caller waiting for no thread left also waits for the cleanup.
+    recorded mgr (final `E.finally` give) $ \key -> give >> body key
   where
     give = release mgr rsv
 
