@@ -1,6 +1,6 @@
 # ChangeLog for time-manager
 
-## Unreleased
+## 0.5.4
 
 * time-manager: give back the place of a thread not recorded after its cleanup
   [#1196](https://github.com/yesodweb/wai/pull/1196)
