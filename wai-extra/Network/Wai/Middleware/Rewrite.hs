@@ -268,7 +268,8 @@ rewriteWithQueries convert app req sendResponse = do
 rewritePureWithQueries
     :: (PathsAndQueries -> H.RequestHeaders -> PathsAndQueries)
     -> Middleware
-rewritePureWithQueries convert app req = app $ rewriteRequestPure convert req
+rewritePureWithQueries convert app req =
+    app $ runIdentity $ rewriteRequestM (\pq -> Identity . convert pq) req
 
 -- | Rewrite root requests (/) to a specified path
 --
