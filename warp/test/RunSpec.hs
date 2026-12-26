@@ -9,7 +9,7 @@ import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM
 import Control.Exception (IOException, bracket, onException, try)
 import qualified Control.Exception as E
-import Control.Monad (forM_, replicateM_, unless)
+import Control.Monad (forM_, join, replicateM_, unless)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as S
@@ -193,9 +193,15 @@ runTerminateTest expected input = do
     withApp (setOnException onExc defaultSettings) dummyApp $ withMySocket $ \ms -> do
         msWrite ms input
         msClose ms -- explicitly
-        threadDelay 5000
-        res <- I.readIORef ref
+        res <- readWhenSet ref
         show res `shouldBe` show (Just expected)
+
+-- | Reads the reference once it holds a value, waiting at most a second:
+--   the server sets it after the client has finished.
+readWhenSet :: I.IORef (Maybe a) -> IO (Maybe a)
+readWhenSet ref = join <$> timeout 1000000 loop
+  where
+    loop = I.readIORef ref >>= maybe (threadDelay 1000 >> loop) (return . Just)
 
 singleGet :: ByteString
 singleGet = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
@@ -300,7 +306,8 @@ spec = do
             appWithSocket $ \iheaders ms -> do
                 let input = "GET / HTTP/1.1\r\nHost: foo\r\nfoo:bar\r\n\r\n"
                 msWrite ms input
-                threadDelay 5000
+                -- The application stores the headers before it responds.
+                _ <- msRead ms 17
                 headers <- I.readIORef iheaders
                 headers `shouldBe` [("Host", "foo"), ("foo", "bar")]
         it "refuses multiline headers split across writes" $ do
@@ -698,8 +705,7 @@ spec = do
                         , S8.pack (replicate 10 'A')
                         ]
                 msClose ms
-                threadDelay 100000
-                res <- I.readIORef ref
+                res <- readWhenSet ref
                 show res `shouldBe` show (Just ConnectionClosedByPeer)
         it "reads the trailer section to its end" $ do
             (rsp, paths) <- withChunked $ S.concat ["0\r\nX-Trailer: y\r\n", smuggled]
