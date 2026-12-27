@@ -1,11 +1,12 @@
 # Changelog for wai-extra
 
-## Unreleased
+## 3.2.0
 
 * Reviewed usage of modifying `IORef`s and default to strict `atomicModifyIORef'`
   unless decided (and documented) why it is not necessary.
 * `rewritePureWithQueries` (and so `rewriteRoot`) no longer modifies `rawPathInfo`,
   matching `rewriteWithQueries` and the module documentation [#1076](https://github.com/yesodweb/wai/issues/1076).
+* Deprecate `Jsonp` because it is unsafe [#1180](https://github.com/yesodweb/wai/pull/1180).
 
 ## 3.1.18
 
