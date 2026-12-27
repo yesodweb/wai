@@ -755,6 +755,7 @@ spec = do
         it "closes the connection when the application catches the exception" $ do
             (rsp, paths) <- served catching
             rsp `shouldContain` "400"
+            rsp `shouldContain` "Connection: close"
             paths `shouldBe` ["/"]
 
     describe "raw body" $ do

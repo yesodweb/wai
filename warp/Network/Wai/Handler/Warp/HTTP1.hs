@@ -206,12 +206,22 @@ processRequest settings ii conn app th istatus src req mremainingRef idxhdr next
     -- creating the request, we need to make sure that we don't get
     -- an async exception before calling the ResponseSource.
     keepAliveRef <- newIORef $ error "keepAliveRef not filled"
-    r <- try $ app req $ \res -> do
+    -- The application may catch the failure of reading the body and respond
+    -- itself. The connection is closed then too, so the response says so.
+    failedRef <- newIORef False
+    let readBody =
+            getRequestBodyChunk req `catch` \e -> do
+                writeIORef failedRef True
+                throwIO (e :: InvalidRequest)
+    r <- try $ app (setRequestBodyChunks readBody req) $ \res -> do
         -- FIXME consider forcing evaluation of the res here to
         -- send more meaningful error messages to the user.
         -- However, it may affect performance.
         writeIORef istatus False
-        keepAlive <- sendResponse settings conn ii th req idxhdr (readSource src) res
+        failed <- readIORef failedRef
+        keepAlive <-
+            sendResponse settings conn ii th req idxhdr (readSource src) $
+                if failed then closing res else res
         writeIORef keepAliveRef keepAlive
         return ResponseReceived
     case r of
@@ -294,14 +304,18 @@ sendErrorResponse settings ii conn th istatus req e = do
     shouldSendErrorResponse se
         | Just ConnectionClosedByPeer <- fromException se = False
         | otherwise = True
-    errorResponse = closing $ settingsOnExceptionResponse settings e
     -- After an InvalidRequest warp may not know where the request ends,
     -- so it does not reuse the connection.
-    closing
-        | Just (_ :: InvalidRequest) <- fromException e =
-            mapResponseHeaders $
-                ((hConnection, "close") :) . filter ((/= hConnection) . fst)
-        | otherwise = id
+    errorResponse
+        | Just (_ :: InvalidRequest) <- fromException e = closing res
+        | otherwise = res
+    res = settingsOnExceptionResponse settings e
+
+-- | Adding @Connection: close@, in place of any other @Connection@ header.
+closing :: Response -> Response
+closing =
+    mapResponseHeaders $
+        ((hConnection, "close") :) . filter ((/= hConnection) . fst)
 
 flushEntireBody :: IO ByteString -> IO ()
 flushEntireBody src =
