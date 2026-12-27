@@ -20,7 +20,7 @@ library
         base >=4.13 && <5,
         bytestring,
         http3 >=0.2 && <0.3,
-        network,
+        network >=4.0,
         quic >=0.4 && <0.5,
         stm,
         time-manager >=0.5.4 && <0.6,

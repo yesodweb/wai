@@ -25,7 +25,7 @@ library
     build-depends:
         base >=4.12 && <5,
         bytestring >=0.9.1.4,
-        network >=3.2.10,
+        network >=4.0,
         stm >=2.5 && <2.6
 
     if impl(ghc >=8)
@@ -48,7 +48,7 @@ test-suite spec
     build-depends:
         base >=4.12 && <5,
         bytestring >=0.9.1.4,
-        network >=3.2.10,
+        network >=4.0,
         stm >=2.5 && <2.6,
         hspec,
         recv

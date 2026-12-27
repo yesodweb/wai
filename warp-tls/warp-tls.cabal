@@ -23,7 +23,7 @@ Library
                    , wai                           >= 3.2      && < 3.3
                    , warp                          >= 3.3.29   && < 3.6
                    , tls                           (>= 2.1.3 && < 2.6) || (>= 2.6.4 && < 2.8)
-                   , network                       >= 3.2.12
+                   , network                       >= 4.0
                    , streaming-commons
                    , stm                           >= 2.3
                    , tls-session-manager           >= 0.0.4
@@ -53,7 +53,7 @@ Test-Suite spec
                , async
                , bytestring
                , hspec >= 2
-               , network >= 3.2.12
+               , network >= 4.0
                , tls
                , wai
                , warp >= 3.4.18 && < 3.6

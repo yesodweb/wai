@@ -116,7 +116,7 @@ Library
                    , http-types                >= 0.7      && < 1
                    , HUnit
                    , iproute                   >= 1.7.8
-                   , network                   >= 2.6.1.0
+                   , network                   >= 4.0
                    , resourcet                 >= 0.4.6    && < 1.4
                    , streaming-commons         >= 0.2
                    , text                      >= 0.7
