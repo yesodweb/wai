@@ -2,7 +2,7 @@
 
 module Network.Wai.Handler.Warp.Conduit where
 
-import Control.Exception (assert, throwIO)
+import Control.Exception (assert, catch, throwIO)
 import qualified Data.ByteString as S
 import qualified Data.IORef as I
 import Data.Word8 (_0, _9, _A, _F, _a, _cr, _f, _lf, _semicolon)
@@ -71,6 +71,7 @@ data ChunkState
     | NeedLenNewline
     | HaveLen Word
     | DoneChunking
+    | Failed InvalidRequest
     deriving (Show)
 
 mkCSource :: Source -> IO CSource
@@ -90,12 +91,18 @@ maxTrailerLength = 8192
 readCSource :: CSource -> IO ByteString
 readCSource (CSource src ref) = do
     mlen <- I.readIORef ref
-    go mlen
+    -- Once a read has failed, the end of the body is unknown, so every
+    -- later read fails the same way. This includes warp's flush after the
+    -- application has caught the exception.
+    go mlen `catch` \e -> do
+        I.writeIORef ref $ Failed e -- [WRITE_IOREF_NOTE]
+        throwIO e
   where
     go NeedLen = getLen
     go NeedLenNewline = dropCRLF >> getLen
     go (HaveLen len) = readSource src >>= withLen len
     go DoneChunking = return S.empty
+    go (Failed e) = throwIO e
 
     getLen = do
         len <- chunkSize =<< requireLine
