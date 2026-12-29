@@ -37,9 +37,6 @@ import Network.Wai.Handler.Warp.ShuttingDown (
     readShuttingDownSTM,
  )
 import Network.Wai.Handler.Warp.Types
-#if WINDOWS
-import Network.Wai.Handler.Warp.Windows (windowsThreadBlockHack)
-#endif
 
 #ifdef INCLUDE_WARP_VERSION
 import Data.Version (showVersion)
@@ -506,12 +503,7 @@ defaultFork io =
 --
 -- @since 3.3.24
 defaultAccept :: Socket -> IO (Socket, SockAddr)
-defaultAccept =
-#if WINDOWS
-    windowsThreadBlockHack . accept
-#else
-    accept
-#endif
+defaultAccept = accept
 
 -- | The version of Warp.
 warpVersion :: String

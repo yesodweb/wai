@@ -15,6 +15,7 @@ import GHC.Conc (labelThread)
 --
 -- @since 3.2.17
 windowsThreadBlockHack :: IO a -> IO a
+{-# DEPRECATED windowsThreadBlockHack "network 4 makes accept interruptible on Windows, so this is not needed" #-}
 windowsThreadBlockHack act = do
     var <- newEmptyMVar :: IO (MVar (Either Control.Exception.SomeException a))
     -- Catch and rethrow even async exceptions, so don't bother with UnliftIO
@@ -26,5 +27,6 @@ windowsThreadBlockHack act = do
       Right r -> return r
 #else
 windowsThreadBlockHack :: IO a -> IO a
+{-# DEPRECATED windowsThreadBlockHack "network 4 makes accept interruptible on Windows, so this is not needed" #-}
 windowsThreadBlockHack = id
 #endif
