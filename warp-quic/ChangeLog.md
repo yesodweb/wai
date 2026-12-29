@@ -1,5 +1,10 @@
 # Revision history for warp-quic
 
+## 0.1.1
+
+* Support only network 4 on Windows
+  [#1205](https://github.com/yesodweb/wai/pull/1205)
+
 ## 0.1.0
 
 Breaking changes:
