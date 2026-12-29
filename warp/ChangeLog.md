@@ -1,5 +1,11 @@
 # ChangeLog for warp
 
+## 3.4.23
+
+* Security: the connection is closed after warp refuses a request, so what
+  follows a malformed chunked body is not read as the next request.
+  [#1204](https://github.com/yesodweb/wai/pull/1204)
+
 ## 3.4.22
 
 * warp: backport total HTTP/2 transport checks to v3.4
