@@ -34,7 +34,7 @@ Library
   if os(windows)
       Cpp-Options:   -DWINDOWS
       -- network 4 makes sockets work with WinIO.
-      Build-Depends: network >= 4.0.1.0
+      Build-Depends: network >= 4.0.3.0
   if impl(ghc >= 8)
       Default-Extensions:  Strict StrictData
   Default-Language:     Haskell2010
