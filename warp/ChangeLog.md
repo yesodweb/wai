@@ -1,5 +1,11 @@
 # ChangeLog for warp
 
+## 3.5.1
+
+* Security: the connection is closed after warp refuses a request, so what
+  follows a malformed chunked body is not read as the next request.
+  [#1195](https://github.com/yesodweb/wai/pull/1195)
+
 ## 3.5.0
 
 Requires time-manager 0.5.4 and recv 0.1.4.
@@ -33,9 +39,6 @@ Requires `http2-5.5`, `time-manager-0.5.3`, `simple-sendfile-0.2.34` and `networ
 
 Other changes:
 
-* Security: the connection is closed after warp refuses a request, so what
-  follows a malformed chunked body is not read as the next request.
-  [#1195](https://github.com/yesodweb/wai/pull/1195)
 * warp, warp-tls: stop by event polling, and give warp a ConnMaker.
   [#1185](https://github.com/yesodweb/wai/pull/1185)
 * warp: receive buffers hold a full HTTP/2 frame (16 KiB + 9 bytes), so
