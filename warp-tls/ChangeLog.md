@@ -1,5 +1,10 @@
 # ChangeLog
 
+## 3.4.21
+
+* warp-tls: test the single timeout of a stalled handshake only with warp 3.5
+  [#1197](https://github.com/yesodweb/wai/pull/1197)
+
 ## 3.4.20
 
 Requires tls 2.6.4 or later in the 2.6 series.
