@@ -34,7 +34,7 @@ extra-deps:
   - tls-2.7.0
   - tls-session-manager-0.1.5
   # On Windows, warp needs network 4.
-  - network-4.0.3.0
+  - network-4.0.4.0
 allow-newer: true
 allow-newer-deps:
   - http3

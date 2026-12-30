@@ -137,7 +137,7 @@ library
 
         -- network 4 makes sockets work with WinIO.
         if os(windows)
-            build-depends: network >=4.0.3.0
+            build-depends: network >=4.0.4.0
 
     if flag(warp-debug)
         cpp-options: -DWARP_DEBUG
