@@ -35,6 +35,12 @@ jobs:
           - "lts-23" #  9.8
           - "lts-22" #  9.6
           - "lts-21" #  9.4
+        # On Windows, warp needs network 4, which needs GHC 9.12.5 or later.
+        exclude:
+          - { os: "windows-latest", resolver: "lts-24" }
+          - { os: "windows-latest", resolver: "lts-23" }
+          - { os: "windows-latest", resolver: "lts-22" }
+          - { os: "windows-latest", resolver: "lts-21" }
 
     steps:
       - name: "Set ENV vars per LTS"

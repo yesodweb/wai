@@ -1,5 +1,10 @@
 # ChangeLog for warp
 
+## 3.5.2
+
+* Support only network 4 on Windows
+  [#1205](https://github.com/yesodweb/wai/pull/1205)
+
 ## 3.5.1
 
 * Security: the connection is closed after warp refuses a request, so what

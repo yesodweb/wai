@@ -28,5 +28,9 @@ library
         wai,
         warp >=3.5 && <3.6
 
+    -- network 4 makes sockets work with WinIO.
+    if os(windows)
+        build-depends: network >=4.0.4.0
+
     if impl(ghc >=8)
         default-extensions: Strict StrictData

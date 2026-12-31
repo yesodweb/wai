@@ -52,3 +52,7 @@ test-suite spec
         stm >=2.5 && <2.6,
         hspec,
         recv
+
+    -- On Windows, network 4 needs WinIO.
+    if os(windows)
+        ghc-options: -with-rtsopts=--io-manager=native

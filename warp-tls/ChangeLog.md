@@ -1,5 +1,10 @@
 # ChangeLog
 
+## 3.4.22
+
+* Support only network 4 on Windows
+  [#1205](https://github.com/yesodweb/wai/pull/1205)
+
 ## 3.4.21
 
 * warp-tls: test the single timeout of a stalled handshake only with warp 3.5
