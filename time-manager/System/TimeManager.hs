@@ -62,9 +62,7 @@ import Control.Concurrent (
 import Control.Applicative ((<|>))
 import qualified Control.Exception as E
 import Control.Monad (unless, void, when)
-import Data.Bits (shiftR)
 import qualified Data.IORef as I
-import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Conc.Sync (labelThread)
 import System.IO.Unsafe (unsafePerformIO)
@@ -94,7 +92,6 @@ emptyHandle =
         , handleTimerManager = mutError "handleTimerManager"
         , handleState = mutError "handleState"
         , handleLastRenewed = mutError "handleLastRenewed"
-        , handleMinRenewGap = 0
         , handleLock = emptyLock
         }
   where
@@ -238,10 +235,9 @@ withHandleKillThread mgr onTimeout action
 --     drop the action (Paused/Stopped).
 --   - Not hitting the Timer Manager on a 'pause' will increase performance on
 --     hot 'resume/pause' loops, like 'warp' has when using a streaming response.
---   - 'tickle' gets a sort of debounce to avoid repeated updates in hot loops.
---     - The debounce is 1/4 of the timeout, but we cap it to a maximum of 1 second.
---     - This means the registered action might run earlier than the timeout
---       would indicate; that difference going up to a maximum of 'handleMinRenewGap'.
+--   - 'tickle' only writes the time of the renewal, so it stays cheap in hot
+--     loops. The registered action checks that time when it fires and
+--     reregisters itself for the rest of the timeout.
 --   - The following can happen:
 --     - == The "Surprise Active" issue ==
 --        A 'resume' might get called right after a 'Paused' registered action
@@ -303,7 +299,6 @@ register mgr@(Manager timeout) onTimeout
                     , handleTimerManager = sysmgr
                     , handleState = stateRef
                     , handleLastRenewed = lastRenewedRef
-                    , handleMinRenewGap = minRenewGap timeout
                     , handleLock = lock
                     }
         -- Just in case the timeout is only 1 microsecond and because of thread
@@ -341,9 +336,6 @@ adjustOnTimeout originalKeyRef h@Handle{..} = do
     shouldRun <- withLock handleLock $ do
         st <- I.readIORef handleState
         case st of
-            -- We can check the @now - handleLastRenewed@ diff
-            -- and 'threadDelay' the diff to make the timing better?
-            -- @if diff > 'handleTimeout - 'handleMinRenewGap' then runTimeout@
             Active key -> do
                 -- set state ref to 'Active'?
                 ifSameKey key $ do
@@ -385,29 +377,6 @@ adjustOnTimeout originalKeyRef h@Handle{..} = do
             then f
             else pure False
 
--- | How long 'tickle' waits before actually renewing the timeout:
---   a quarter of the timeout, capped at one second. Skipping a renewal
---   inside this window only shortens the effective timeout by up to
---   this gap, but turns hot 'tickle' loops (one per chunk sent or
---   received) into a clock read and a comparison.
-minRenewGap :: Int -> Word64
-minRenewGap timeout =
-    -- @shiftR 2 === divide by 4@
-    min maxRenewDebounce (microToNano timeout `shiftR` 2)
-  where
-    microToNano = (* 1_000) . fromIntegral
-
--- | One second in nanoseconds
-maxRenewDebounce :: Word64
-maxRenewDebounce = 1_000_000_000
-
--- | Run 'f' if the minimum renew gap has been crossed.
-whenRenew :: Handle -> IO () -> IO ()
-whenRenew h f = do
-    now <- getMonotonicTimeNSec
-    lastRenewed <- I.readIORef $ handleLastRenewed h
-    when (now - lastRenewed >= handleMinRenewGap h) f
-
 -- | Unregistering the timeout.
 --
 -- The timeout can not be 'resume'd. To "resume" the timeout, you need to
@@ -430,23 +399,13 @@ cancel h@Handle{..} =
 
 -- | Extending the timeout.
 --
--- To keep frequent callers cheap, the renewal is rate-limited: it is
--- skipped unless at least a quarter of the timeout (capped at one
--- second) has passed since the timeout was last registered or updated.
---
 -- Careful: this does NOT reactivate an already 'pause'd 'Handle'!
 --
 tickle :: Handle -> IO ()
 tickle h@Handle{..} =
     withNonEmptyHandle h $
-        whenRenew h $
-            withActiveTimeoutKey h $ \key -> do
-                updateTheTimeout key
-                now <- getMonotonicTimeNSec
-                I.atomicWriteIORef handleLastRenewed now
-  where
-    updateTheTimeout key =
-        EV.updateTimeout handleTimerManager key handleTimeout
+        withActiveTimeoutKey h $ \_ ->
+            I.atomicWriteIORef handleLastRenewed =<< getMonotonicTimeNSec
 
 -- | Pauses the timeout so you can 'resume' it later. Does not stop it entirely.
 -- Use 'cancel' if you want to make sure the action will not be resumed.

@@ -49,9 +49,6 @@ data Handle = Handle
     , handleLastRenewed :: ~(IORef Word64)
     -- ^ Monotonic time (in nanoseconds) when the timeout was last
     --   registered or updated.
-    , handleMinRenewGap :: Word64
-    -- ^ 'tickle' is a no-op unless at least this many nanoseconds have
-    --   passed since the last renewal.
     }
 
 -- | Makes sure the function is only run when there's a key to act on.
