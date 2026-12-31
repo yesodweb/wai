@@ -434,12 +434,6 @@ cancel h@Handle{..} =
 -- skipped unless at least a quarter of the timeout (capped at one
 -- second) has passed since the timeout was last registered or updated.
 --
--- The renewal only moves the deadline of the 'Handle' and leaves GHC's
--- timer queue alone: the registered timer checks the deadline when it fires
--- and reregisters itself for the remaining time ('adjustOnTimeout'). Every
--- timeout shares that queue, one 'IORef' which each edit has to wait for, and
--- the debounce does not spare it when many connections each renew seldom.
---
 -- Careful: this does NOT reactivate an already 'pause'd 'Handle'!
 --
 tickle :: Handle -> IO ()
