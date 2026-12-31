@@ -13,6 +13,7 @@ module Control.AutoUpdate.Event (
 where
 
 import Control.Concurrent.STM
+import Control.Exception (mask, onException)
 import Control.Monad
 import Data.IORef
 import GHC.Event (getSystemTimerManager, registerTimeout, unregisterTimeout)
@@ -42,7 +43,8 @@ mkAutoUpdateWithModify us f = mkAutoUpdateThingsWithModify (\g _ _ -> g) us f
 data UpdateState a =
     UpdateState
     { usUpdateAction_   :: a -> IO a
-    , usLastResult_     :: IORef a
+    , usLastResult_     :: TMVar a
+    -- ^ Empty while a caller is running the update action.
     , usIntervalMicro_  :: Int
     , usTimeHasCome_    :: TVar Bool
     , usDeleteTimeout_  :: IORef (IO ())
@@ -98,7 +100,7 @@ openUpdateState :: UpdateSettings a -> (a -> IO a) -> IO (UpdateState a)
 openUpdateState UpdateSettings{..} update1 = do
     thc <- newTVarIO False
     UpdateState update1
-        <$> (newIORef =<< updateAction)
+        <$> (newTMVarIO =<< updateAction)
         <*> pure updateFreq
         <*> pure thc
         <*> (newIORef =<< mkDeleteTimeout thc updateFreq)
@@ -108,18 +110,28 @@ closeUpdateState UpdateState{..} = do
     delete <- readIORef usDeleteTimeout_
     delete
 
-onceOnTimeHasCome :: UpdateState a -> IO () -> IO ()
-onceOnTimeHasCome UpdateState{..} action = do
-    action' <- atomically $ do
-        timeHasCome <- readTVar usTimeHasCome_
-        when timeHasCome $ writeTVar usTimeHasCome_ False
-        pure $ when timeHasCome action
-    action'
-
+-- | The caller that finds the value expired takes it out in the same
+-- transaction that clears 'usTimeHasCome_', so concurrent callers wait for the
+-- new value instead of returning the expired one.
 getUpdateResult :: UpdateState a -> IO a
-getUpdateResult us@UpdateState{..} = do
-    onceOnTimeHasCome us $ do
-        atomicWriteIORef usLastResult_ =<< usUpdateAction_ =<< readIORef usLastResult_
+getUpdateResult UpdateState{..} = mask $ \restore ->
+    join $ atomically $ do
+        timeHasCome <- readTVar usTimeHasCome_
+        if timeHasCome
+            then do
+                writeTVar usTimeHasCome_ False
+                refresh restore <$> takeTMVar usLastResult_
+            else pure <$> readTMVar usLastResult_
+  where
+    -- The values are matched lazily: forcing one here could throw while
+    -- 'usLastResult_' is empty.
+    refresh restore ~old = do
+        ~new <- restore (usUpdateAction_ old) `onException` putBack old
+        atomically $ putTMVar usLastResult_ new
         atomicWriteIORef usDeleteTimeout_
             =<< mkDeleteTimeout usTimeHasCome_ usIntervalMicro_
-    readIORef usLastResult_
+        pure new
+    -- The action failed, so the next caller has to run it again.
+    putBack ~old = atomically $ do
+        putTMVar usLastResult_ old
+        writeTVar usTimeHasCome_ True

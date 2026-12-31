@@ -1,5 +1,12 @@
 # ChangeLog for auto-update
 
+## 0.2.9
+
+* Fixed `mkAutoUpdate` returning an expired value to callers that arrive while
+  another caller is refreshing it, and never refreshing again after the update
+  action throws.
+  [#1190](https://github.com/yesodweb/wai/pull/1190)
+
 ## 0.2.8
 
 * use `atomicWriteIORef` instead of `writeIORef` in the following modules to
